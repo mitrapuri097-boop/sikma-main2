@@ -2,14 +2,22 @@
 import React, { useState, useEffect } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import './detailKejadian.css';
-
-
-
 import { MapContainer, TileLayer, Marker, Popup } from 'react-leaflet';
 import 'leaflet/dist/leaflet.css';
 import L from 'leaflet';
-
+import StatisticList from './components/detailedstatistic/statisticlist/StatisticList';
 import { API_URL } from './api';
+import {
+  ResponsiveContainer,
+  BarChart,
+  Bar,
+  LineChart,
+  Line,
+  CartesianGrid,
+  XAxis,
+  YAxis,
+  Tooltip,
+} from 'recharts';
 
 // Interface untuk data kejadian
 interface KejadianData {
@@ -117,6 +125,66 @@ L.Icon.Default.mergeOptions({
   iconUrl: 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.7.1/images/marker-icon.png',
   shadowUrl: 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.7.1/images/marker-shadow.png',
 });
+
+type YearlyStatItem = { year: number; count: number };
+
+function YearlyIncidentCharts({ stats }: { stats: YearlyStatItem[] }) {
+  const [chartMode, setChartMode] = useState<'bar' | 'line'>('bar');
+
+  return (
+    <section className="mt-6 rounded-xl border border-slate-200 bg-white p-4 md:p-6">
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-lg font-semibold text-slate-800">Analisis Kejadian</h2>
+          <p className="text-sm text-slate-500">Tren jumlah kejadian berdasarkan tahun</p>
+        </div>
+        <div className="flex gap-2">
+          <button
+            type="button"
+            onClick={() => setChartMode('bar')}
+            className={`rounded-lg px-3 py-2 text-sm ${chartMode === 'bar' ? 'bg-blue-600 text-white' : 'bg-slate-100 text-slate-700'}`}
+          >
+            Batang
+          </button>
+          <button
+            type="button"
+            onClick={() => setChartMode('line')}
+            className={`rounded-lg px-3 py-2 text-sm ${chartMode === 'line' ? 'bg-blue-600 text-white' : 'bg-slate-100 text-slate-700'}`}
+          >
+            Tren
+          </button>
+        </div>
+      </div>
+      {stats.length > 0 ? (
+        <div className="h-72 w-full">
+          <ResponsiveContainer width="100%" height="100%">
+            {chartMode === 'bar' ? (
+              <BarChart data={stats} margin={{ top: 8, right: 16, left: 0, bottom: 8 }}>
+                <CartesianGrid strokeDasharray="3 3" />
+                <XAxis dataKey="year" />
+                <YAxis allowDecimals={false} />
+                <Tooltip />
+                <Bar dataKey="count" name="Jumlah kejadian" fill="#2563eb" radius={[5, 5, 0, 0]} />
+              </BarChart>
+            ) : (
+              <LineChart data={stats} margin={{ top: 8, right: 16, left: 0, bottom: 8 }}>
+                <CartesianGrid strokeDasharray="3 3" />
+                <XAxis dataKey="year" />
+                <YAxis allowDecimals={false} />
+                <Tooltip />
+                <Line type="monotone" dataKey="count" name="Jumlah kejadian" stroke="#2563eb" strokeWidth={3} dot={{ r: 4 }} />
+              </LineChart>
+            )}
+          </ResponsiveContainer>
+        </div>
+      ) : (
+        <div className="flex h-48 items-center justify-center rounded-lg bg-slate-50 text-sm text-slate-500">
+          Data statistik tahunan belum tersedia.
+        </div>
+      )}
+    </section>
+  );
+}
 
 export function DetailKejadian() {
   const { id } = useParams<{ id: string }>();
@@ -395,69 +463,110 @@ export function DetailKejadian() {
   // Map position from data coordinates
   const mapPosition: [number, number] = [data.latitude, data.longitude];
 
-  return (
-    <div className="detail-bencana">
-      <h1 className="title">{data.title}</h1>
+  const incidentDate = new Date(data.incident_date);
+  const formattedDate = Number.isNaN(incidentDate.getTime())
+    ? '-'
+    : incidentDate.toLocaleDateString('id-ID', { day: '2-digit', month: 'long', year: 'numeric' });
+  const heroPhoto = photos[0] || defaultImage;
+  const totalInfrastructure =
+    (data.infrastruktur_rusak_ringan || 0) +
+    (data.infrastruktur_rusak_sedang || 0) +
+    (data.infrastruktur_rusak_berat || 0);
+  const totalHouseDamage =
+    (data.rumah_rusak_ringan || 0) +
+    (data.rumah_rusak_sedang || 0) +
+    (data.rumah_rusak_berat || 0) +
+    (data.rumah_rusak_terendam || 0);
+  const isKerawanan = data.report_type === 'Kerawanan';
+  const panelStyle: React.CSSProperties = {
+    background: '#fff', border: '1px solid #e2e8f0', borderRadius: 13,
+    boxShadow: '0 2px 8px rgba(15,23,42,.04)', minWidth: 0
+  };
+  const sectionTitleStyle: React.CSSProperties = {
+    display: 'flex', alignItems: 'center', gap: 9, margin: 0,
+    color: '#10265a', fontSize: 16, fontWeight: 750
+  };
+  const metaStyle: React.CSSProperties = {
+    display: 'inline-flex', alignItems: 'center', gap: 7, color: '#334155',
+    fontSize: 13, fontWeight: 550
+  };
 
-      {/* Map and Photos */}
-      <div className="map-photos-container">
-        <div className="map-image">
-          {storedFilterData ? (
-            <DetailMapWithMultipleMarkers 
-              position={mapPosition}
-              kejadianData={{
-                id: data.id,
-                title: data.title,
-                provinsi: data.provinsi,
-                disaster_type: data.disaster_type,
-                report_type: data.report_type,
-                incident_date: data.incident_date
-              }}
-              storedFilterData={storedFilterData}
-              selectedYear={selectedYear}
-              isYearLoading={isYearLoading}
-            />
-          ) : (
-            <MapContainer
-              center={mapPosition}
-              zoom={13}
-              style={{ height: '100%', width: '100%' }}
-            >
-              <TileLayer
-                url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
-                attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
-              />
-              <Marker position={mapPosition}>
-                <Popup>
-                  <div>
-                    <strong>{data.title}</strong><br />
-                    {data.provinsi}<br />
-                    {data.disaster_type} - {data.report_type}<br />
-                    Tanggal: {new Date(data.incident_date).toLocaleDateString('id-ID')}
-                  </div>
-                </Popup>
-              </Marker>
-            </MapContainer>
-          )}
+  return (
+    <div className="detail-bencana" style={{
+      width: '100%', boxSizing: 'border-box', padding: '20px clamp(14px, 2vw, 28px) 30px',
+      background: '#f7f9fe', color: '#0f1f46', minHeight: '100%'
+    }}>
+      <style>{`
+        .dk-grid { display:grid; gap:14px; }
+        .dk-hero-grid { grid-template-columns:minmax(0, 2fr) minmax(220px, 1fr) minmax(220px, 1.08fr); }
+        .dk-summary-grid { grid-template-columns:minmax(0, 1fr) minmax(0, .95fr); }
+        .dk-lower-grid { grid-template-columns:minmax(0, 2.1fr) minmax(270px, .9fr); }
+        .dk-photo-tile { position:relative; overflow:hidden; border-radius:9px; background:#e2e8f0; cursor:pointer; min-height:0; }
+        .dk-photo-tile img { width:100%; height:100%; object-fit:cover; display:block; transition:transform .2s ease; }
+        .dk-photo-tile:hover img { transform:scale(1.025); }
+        .dk-tab { border:0; background:transparent; padding:13px 15px; color:#475569; font-weight:650; cursor:pointer; border-bottom:2px solid transparent; }
+        .dk-tab:focus-visible { outline:2px solid #2563eb; outline-offset:2px; }
+        .dk-stat-card { border-radius:10px; padding:14px 10px; text-align:center; min-width:0; }
+        @media(max-width:1050px) { .dk-hero-grid { grid-template-columns:minmax(0,1.5fr) minmax(200px,1fr); } .dk-gallery { grid-column:1/-1; grid-template-columns:repeat(4,minmax(0,1fr)) !important; height:130px !important; } }
+        @media(max-width:760px) { .dk-hero-grid,.dk-summary-grid,.dk-lower-grid { grid-template-columns:1fr; } .dk-hero { height:230px !important; } .dk-map-top { height:230px !important; } .dk-gallery { height:110px !important; } .dk-impact { grid-template-columns:repeat(2,minmax(0,1fr)) !important; } }
+      `}</style>
+
+      <div style={{ display:'flex', justifyContent:'space-between', alignItems:'center', gap:12, flexWrap:'wrap', marginBottom:12 }}>
+        <button type="button" onClick={() => navigate(-1)} style={{
+          display:'inline-flex', alignItems:'center', gap:8, border:'1px solid #cbd5e1',
+          background:'#fff', borderRadius:9, padding:'8px 13px', color:'#1e3a6d',
+          fontWeight:650, cursor:'pointer'
+        }}>← Kembali ke Daftar</button>
+        <span style={{ color:'#64748b', fontSize:12 }}>Detail Kejadian</span>
+      </div>
+
+      <div style={{ display:'flex', justifyContent:'space-between', alignItems:'flex-start', gap:18, flexWrap:'wrap', marginBottom:16 }}>
+        <div style={{ minWidth:0, flex:1 }}>
+          <div style={{ display:'flex', alignItems:'center', gap:10, flexWrap:'wrap', marginBottom:8 }}>
+            <span style={{ background:'#fee2e2', color:'#b91c1c', borderRadius:20, padding:'5px 11px', fontSize:12, fontWeight:750 }}>
+              ● {data.disaster_type || data.report_type || 'Kejadian'}
+            </span>
+            <span style={metaStyle}>▦ {formattedDate}</span>
+            <span style={metaStyle}>📍 {data.provinsi || '-'}</span>
+            {data.das && <span style={metaStyle}>⌖ DAS {data.das}</span>}
+          </div>
+          <h1 className="title" style={{ margin:'0 0 6px', color:'#10265a', fontSize:'clamp(22px,2.1vw,30px)', lineHeight:1.2, fontWeight:800 }}>
+            {data.title}
+          </h1>
+          <p style={{ margin:0, color:'#64748b', fontSize:13 }}>
+            {data.description && data.description !== '1' ? data.description.slice(0,190) : `${data.disaster_type || 'Kejadian'} di ${data.provinsi || 'wilayah tercatat'}`}
+            {data.description && data.description.length > 190 ? '…' : ''}
+          </p>
         </div>
-        <div className="photos-container">
+      </div>
+
+      <div className="dk-grid dk-hero-grid" style={{ marginBottom:14 }}>
+        <div className="dk-photo-tile dk-hero" style={{ height:226, cursor:'pointer' }} onClick={() => handlePhotoClick(0)}>
+          <img src={heroPhoto} alt={data.title} onError={(e) => { (e.target as HTMLImageElement).src = defaultImage; }} />
+          <div style={{ position:'absolute', inset:'auto 0 0', padding:'30px 13px 11px', color:'#fff', fontSize:12, fontWeight:700, background:'linear-gradient(transparent,rgba(2,6,23,.72))' }}>
+            ▦ {formattedDate}
+          </div>
+        </div>
+
+        <div className="dk-map-top" style={{ ...panelStyle, height:226, overflow:'hidden', position:'relative' }}>
+          <MapContainer center={mapPosition} zoom={11} style={{ height:'100%', width:'100%' }}>
+            <TileLayer url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors' />
+            <Marker position={mapPosition}>
+              <Popup><strong>{data.title}</strong><br />{data.provinsi}<br />{formattedDate}</Popup>
+            </Marker>
+          </MapContainer>
+          <div style={{ position:'absolute', zIndex:500, left:10, bottom:10, background:'rgba(255,255,255,.94)', padding:'5px 8px', borderRadius:6, fontSize:11, fontWeight:700 }}>
+            📍 Lokasi Kejadian
+          </div>
+        </div>
+
+        <div className="dk-gallery" style={{ display:'grid', gridTemplateColumns:'repeat(2,minmax(0,1fr))', gridTemplateRows:'repeat(2,minmax(0,1fr))', gap:7, height:226 }}>
           {visiblePhotos.map((photo, index) => (
-            <div key={index} className="photo-wrapper">
-              <img
-                src={photo}
-                alt={`Foto ${index + 1}`}
-                className="photo"
-                onClick={() => handlePhotoClick(index)}
-                onError={(e) => {
-                  (e.target as HTMLImageElement).src = defaultImage;
-                }}
-              />
+            <div key={`${photo}-${index}`} className="dk-photo-tile" onClick={() => handlePhotoClick(index)}>
+              <img src={photo} alt={`Foto kejadian ${index + 1}`} onError={(e) => { (e.target as HTMLImageElement).src = defaultImage; }} />
               {index === 3 && extraPhotosCount > 0 && (
-                <div className="extra-photo-count" onClick={(e) => {
-                  e.stopPropagation();
-                  handlePhotoClick(index);
-                }}>
-                  +{extraPhotosCount}
+                <div style={{ position:'absolute', inset:0, display:'flex', alignItems:'center', justifyContent:'center', color:'#fff', fontWeight:800, background:'rgba(15,23,42,.58)' }}>
+                  Lihat Semua ({photos.length})
                 </div>
               )}
             </div>
@@ -465,232 +574,137 @@ export function DetailKejadian() {
         </div>
       </div>
 
-      {/* UPDATED: Detailed Statistic Component - Hidden for Kerawanan reports */}
-      {data.report_type !== 'Kerawanan' && (
-        <div className="detailed-statistic-wrapper">
-          <div className="row1">
-            <div className="row1-left">
-              <h2 className="ds-title">Intensitas Kejadian Pertahun</h2>
-              <h3 className="ds-subtitle">
-                {data ? (
-                  <>
-                    Jumlah Kejadian {data.report_type} - {data.disaster_type} di {' '}
-                    {data.das && data.das.trim() !== '' ? `DAS ${data.das}` : data.provinsi} Pertahun
-                  </>
-                ) : (
-                  'Jumlah Kejadian Bencana Pertahun'
-                )}
-              </h3>
-              <h3 className="ds-note">*Berdasarkan Rekap Pusdalops PB</h3>
-              
-              {/* Enhanced year selection info */}
-              {/* {selectedYear && (
-                <div style={{
-                  marginTop: '12px',
-                  padding: '12px 16px',
-                  backgroundColor: isYearLoading ? '#fef3c7' : '#eff6ff',
-                  border: `1px solid ${isYearLoading ? '#f59e0b' : '#3b82f6'}`,
-                  borderRadius: '8px',
-                  fontSize: '14px',
-                  color: isYearLoading ? '#92400e' : '#1e40af',
-                  transition: 'all 0.3s ease'
-                }}>
-                  <div style={{ fontWeight: 'bold', marginBottom: '4px' }}>
-                    {isYearLoading ? 
-                      `⏳ Mencari kejadian terdekat di tahun ${selectedYear}...` : 
-                      `📍 Tahun Aktif: ${selectedYear}`
-                    }
-                  </div>
-                  <div style={{ fontSize: '12px', opacity: 0.8, lineHeight: '1.4' }}>
-                    {isYearLoading ? 
-                      'Akan berpindah ke kejadian yang tanggalnya paling dekat dengan hari ini...' :
-                      'Klik tahun lain yang memiliki kejadian untuk berpindah ke kejadian terdekat'
-                    }
-                  </div>
-                </div>
-              )} */}
+      {!isKerawanan && (
+        <div className="dk-grid dk-summary-grid" style={{ marginBottom:14 }}>
+          <section style={{ ...panelStyle, padding:16 }}>
+            <div style={{ display:'flex', justifyContent:'space-between', alignItems:'center', gap:10, flexWrap:'wrap', marginBottom:12 }}>
+              <h2 style={sectionTitleStyle}><span style={{ color:'#1677ed', fontSize:20 }}>▥</span> Intensitas Kejadian per Tahun</h2>
+              <span style={{ fontSize:11, color:'#64748b' }}>Pilih tahun untuk melihat kejadian</span>
             </div>
-            
-            {/* YearStat components with navigation capability */}
-            <div className="row1-right">
-              {yearlyStats.length > 0 ? (
-                yearlyStats.map((stat, index) => (
-                  <YearStat 
-                    key={stat.year}
-                    year={stat.year} 
-                    count={stat.count} 
-                    index={index}
-                    onYearClick={handleYearClick} // Enhanced click handler with navigation
-                    isActive={selectedYear === stat.year}
-                  />
-                ))
-              ) : (
-                // Fallback to empty stats while loading
-                Array.from({ length: 10 }, (_, i) => {
-                  const year = new Date().getFullYear() - 9 + i;
-                  return (
-                    <YearStat 
-                      key={year}
-                      year={year} 
-                      count={0} 
-                      index={i}
-                      onYearClick={handleYearClick}
-                      isActive={selectedYear === year}
-                    />
-                  );
-                })
-              )}
+            <div style={{ display:'flex', flexWrap:'wrap', gap:7, marginBottom:12 }}>
+              {yearlyStats.map((stat, index) => (
+                <button key={stat.year} type="button" disabled={isYearLoading} onClick={() => handleYearClick(stat.year)} style={{
+                  border:`1px solid ${selectedYear === stat.year ? '#1677ed' : '#cbd5e1'}`,
+                  background:selectedYear === stat.year ? '#1677ed' : '#fff',
+                  color:selectedYear === stat.year ? '#fff' : '#1e293b',
+                  borderRadius:20, padding:'5px 12px', fontSize:12, fontWeight:700, cursor:'pointer'
+                }}>{stat.year}</button>
+              ))}
             </div>
-          </div>
-          {/* Row 2 */}
-                <div className="row2">
-                  <h2 className="ds2-title">Data Dampak Kejadian Bencana</h2>
-                  <h3 className="ds2-subtitle">Rincian Dampak Kejadian Bencana</h3>
-                </div>
-          
-                {/* Row 3*/}
-                <div className="row3">
-                  {/* Col 1 */}
-                  <div className="col">
-                    <StatisticList
-                      image="/images/death.png"
-                      imageSize={50}
-                      number={data.korban_meninggal || 0}
-                      metric="Jiwa"
-                      description="Hilang / /n Meninggal Dunia"
-                    />
-                    <StatisticList
-                      image="/images/person.png"
-                      imageSize={50}
-                      number={data.korban_luka_luka || 0}
-                      metric="Jiwa"
-                      description="Luka-luka"
-                    />
-                    <StatisticList
-                      image="/images/family.png"
-                      imageSize={50}
-                      number={data.korban_mengungsi || 0}
-                      metric="Jiwa"
-                      description="Menderita dan /n Terdampak bencana"
-                    />
-                  </div>
-                  {/* Col 2 */}
-                  <div className="col">
-                    <StatisticList
-                      image="/images/house-lighter-pink.png"
-                      imageSize={50}
-                      number={data.rumah_rusak_ringan || 0}
-                      metric="Unit"
-                      description="Rumah Rusak Ringan"
-                    />
-                    <StatisticList
-                      image="/images/house-pink.png"
-                      imageSize={50}
-                      number={data.rumah_rusak_sedang || 0}
-                      metric="Unit"
-                      description="Rumah Rusak Sedang"
-                    />
-                    <StatisticList
-                      image="/images/house-red.png"
-                      imageSize={50}
-                      number={data.rumah_rusak_berat || 0}
-                      metric="Unit"
-                      description="Rumah Rusak Berat"
-                    />
-                    <StatisticList
-                      image="/images/house-drowned.png"
-                      imageSize={50}
-                      number={data.rumah_rusak_terendam || 0}
-                      metric="Unit"
-                      description="Rumah Tergenang"
-                    />
-                  </div>
-                  {/* Col 3 */}
-                  <div className="col">
-                    <StatisticList
-                      image="/images/bridge.png"
-                      imageSize={90}
-                      number={
-                        (data.infrastruktur_rusak_ringan || 0) + 
-                        (data.infrastruktur_rusak_sedang || 0) + 
-                        (data.infrastruktur_rusak_berat || 0)
-                      }
-                      metric="Unit"
-                      description={`Infrastruktur Rusak sbb:\n- ${data.infrastruktur_rusak_ringan || 0} Unit Rusak Ringan\n- ${data.infrastruktur_rusak_sedang || 0} Unit Rusak Sedang\n- ${data.infrastruktur_rusak_berat || 0} Unit Rusak Berat\nmeliputi: Jalan, Jembatan maupun plengsengan/TPT.`}
-          
-                    />
-                  </div>
-                  {/* Col 4 */}
-                  <div className="col">
-                   <StatisticList
-                      image="/images/facilities.png"
-                      imageSize={70}
-                      number={2}
-                      metric="Unit"
-                      description="Fasilitas Umum/ /n Sosial Rusak"
-                    />
-                    <StatisticList
-                      image="/images/book.png"
-                      imageSize={70}
-                      number={2}
-                      metric="Unit"
-                      description="Fasilitas Pendidikan/n Rusak"
-                    />
-                  </div>
-                  {/* Col 5 */}
-                  <div className="col">
-                    <StatisticList
-                      image="/images/cow.png"
-                      imageSize={60}
-                      number={"-"}
-                      metric=""
-                      description="Ternak Mati"
-                    />
-                    <StatisticList
-                      image="/images/bush.png"
-                      imageSize={70}
-                      number={2}
-                      metric="Unit"
-                      description="Lahan Rusak"
-                    />
-                    <StatisticList
-                      image="/images/trees.png"
-                      imageSize={70}
-                      number={data.luas_lokasi_kejadian || 0}
-                      metric="km²"
-                      description="Luas Lokasi Kejadian"
-                    />
-                  </div>
-                </div>
+            <YearlyIncidentCharts stats={yearlyStats} />
+            {isYearLoading && <p style={{ color:'#64748b', fontSize:12, marginBottom:0 }}>Mencari kejadian pada tahun terpilih…</p>}
+            <p style={{ margin:'8px 0 0', color:'#94a3b8', fontSize:11 }}>*Berdasarkan rekap data kejadian yang tersedia.</p>
+          </section>
+
+          <section style={{ ...panelStyle, padding:16 }}>
+            <h2 style={{ ...sectionTitleStyle, marginBottom:13 }}><span style={{ color:'#f97316', fontSize:19 }}>▣</span> Data Dampak Kejadian</h2>
+            <div className="dk-grid dk-impact" style={{ gridTemplateColumns:'repeat(2,minmax(0,1fr))', gap:9 }}>
+              <div className="dk-stat-card" style={{ background:'#fff1f2' }}>
+                <div style={{ color:'#dc2626', fontSize:23 }}>♟</div>
+                <div style={{ fontSize:12, color:'#334155' }}>Korban Meninggal</div>
+                <strong style={{ display:'block', color:'#b91c1c', fontSize:23 }}>{data.korban_meninggal || 0} <small style={{ fontSize:12 }}>Jiwa</small></strong>
+              </div>
+              <div className="dk-stat-card" style={{ background:'#fff7ed' }}>
+                <div style={{ color:'#f97316', fontSize:23 }}>⌂</div>
+                <div style={{ fontSize:12, color:'#334155' }}>Rumah Terdampak</div>
+                <strong style={{ display:'block', color:'#9a3412', fontSize:23 }}>{totalHouseDamage} <small style={{ fontSize:12 }}>Unit</small></strong>
+              </div>
+              <div className="dk-stat-card" style={{ background:'#eff6ff' }}>
+                <div style={{ color:'#2563eb', fontSize:23 }}>▤</div>
+                <div style={{ fontSize:12, color:'#334155' }}>Infrastruktur Rusak</div>
+                <strong style={{ display:'block', color:'#1d4ed8', fontSize:23 }}>{totalInfrastructure} <small style={{ fontSize:12 }}>Unit</small></strong>
+              </div>
+              <div className="dk-stat-card" style={{ background:'#f0fdf4' }}>
+                <div style={{ color:'#16a34a', fontSize:23 }}>♧</div>
+                <div style={{ fontSize:12, color:'#334155' }}>Luas Lokasi Kejadian</div>
+                <strong style={{ display:'block', color:'#15803d', fontSize:23 }}>{data.luas_lokasi_kejadian || 0} <small style={{ fontSize:12 }}>km²</small></strong>
+              </div>
+            </div>
+            <div style={{ display:'flex', justifyContent:'space-between', gap:8, marginTop:12, paddingTop:10, borderTop:'1px solid #e2e8f0', fontSize:12 }}>
+              <span style={{ color:'#64748b' }}>Korban luka-luka</span><strong>{data.korban_luka_luka || 0} jiwa</strong>
+            </div>
+            <div style={{ display:'flex', justifyContent:'space-between', gap:8, marginTop:8, fontSize:12 }}>
+              <span style={{ color:'#64748b' }}>Korban mengungsi</span><strong>{data.korban_mengungsi || 0} jiwa</strong>
+            </div>
+          </section>
         </div>
       )}
 
-      {/* REPLACED: Chart Tabs Section - Using ChartTabsComponent */}
-      <ChartTabsComponent 
-        disasterType={
-          data.disaster_type.toLowerCase() === 'kebakaran' ? 'kebakaran' :
-          data.disaster_type.toLowerCase() === 'longsor' ? 'longsor' :
-          data.disaster_type.toLowerCase() === 'banjir' ? 'banjir' :
-          'kebakaran'
-        }
-        kejadianId={data.id}
-        className="mt-6"
-        isInMockup={false}
-      />
-
-      {/* CONDITIONAL DESCRIPTION SECTION - Hidden for Kerawanan reports */}
-      {data.report_type !== 'Kerawanan' && (
-        <div className="description mt-6">
-          <div className="description-content">
-            <h2 className="description-title">Laporan Kebencanaan</h2>
-            {/* Description text - Only show for non-Kerawanan */}
-            {data.description && data.description.trim() !== '' && data.description !== '1' && (
-              <p className="description-text text-justify">
-                {data.description}
-              </p>
-            )}
+      <div className="dk-grid dk-lower-grid">
+        <section style={{ ...panelStyle, overflow:'hidden' }}>
+          <div style={{ display:'flex', alignItems:'center', gap:4, borderBottom:'1px solid #e2e8f0', padding:'0 8px', flexWrap:'wrap' }}>
+            <span className="dk-tab" style={{ color:'#1677ed', borderBottom:'2px solid #1677ed' }}>☷ Overview</span>
+            <span className="dk-tab">📍 Peta & Lokasi</span>
+            <span className="dk-tab">▧ Galeri Foto</span>
+            <span className="dk-tab">▤ Laporan</span>
           </div>
-        </div>
+          <div style={{ padding:15 }}>
+            <h2 style={{ color:'#10265a', fontSize:16, fontWeight:750, margin:'0 0 8px' }}>Deskripsi Kejadian</h2>
+            <p style={{ color:'#334155', fontSize:13, lineHeight:1.75, margin:'0 0 18px', whiteSpace:'pre-wrap' }}>
+              {data.description && data.description.trim() !== '' && data.description !== '1' ? data.description : 'Deskripsi kejadian belum tersedia.'}
+            </p>
+            <h3 style={{ color:'#10265a', fontSize:15, fontWeight:750, margin:'0 0 9px' }}>Informasi Lokasi</h3>
+            <div style={{ display:'flex', gap:18, flexWrap:'wrap', color:'#475569', fontSize:12 }}>
+              <span>📍 {data.provinsi || 'Lokasi tidak tersedia'}</span>
+              {data.das && <span>🌊 DAS {data.das}</span>}
+              <span>⌖ {Number.isFinite(data.latitude) && Number.isFinite(data.longitude) ? `${data.latitude}, ${data.longitude}` : 'Koordinat tidak tersedia'}</span>
+            </div>
+            <div style={{ height:250, marginTop:15, borderRadius:9, overflow:'hidden', border:'1px solid #e2e8f0' }}>
+              <MapContainer center={mapPosition} zoom={10} style={{ height:'100%', width:'100%' }}>
+                <TileLayer url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors' />
+                <Marker position={mapPosition}><Popup>{data.title}</Popup></Marker>
+              </MapContainer>
+            </div>
+          </div>
+        </section>
+
+        <aside style={{ ...panelStyle, padding:16, alignSelf:'start' }}>
+          <h2 style={{ ...sectionTitleStyle, marginBottom:14 }}><span style={{ color:'#1677ed', fontSize:20 }}>▰</span> Informasi Tambahan</h2>
+          <div style={{ display:'flex', justifyContent:'space-between', gap:8, padding:'11px 0', borderTop:'1px solid #e2e8f0', fontSize:12 }}>
+            <span style={{ color:'#64748b' }}>Jenis Laporan</span><strong style={{ textAlign:'right' }}>{data.report_type || '-'}</strong>
+          </div>
+          <div style={{ display:'flex', justifyContent:'space-between', gap:8, padding:'11px 0', borderTop:'1px solid #e2e8f0', fontSize:12 }}>
+            <span style={{ color:'#64748b' }}>Jenis Bencana</span><strong style={{ textAlign:'right' }}>{data.disaster_type || '-'}</strong>
+          </div>
+          <div style={{ display:'flex', justifyContent:'space-between', gap:8, padding:'11px 0', borderTop:'1px solid #e2e8f0', fontSize:12 }}>
+            <span style={{ color:'#64748b' }}>Provinsi</span><strong style={{ textAlign:'right' }}>{data.provinsi || '-'}</strong>
+          </div>
+          <div style={{ display:'flex', justifyContent:'space-between', gap:8, padding:'11px 0', borderTop:'1px solid #e2e8f0', fontSize:12 }}>
+            <span style={{ color:'#64748b' }}>Tanggal Kejadian</span><strong style={{ textAlign:'right' }}>{formattedDate}</strong>
+          </div>
+          {data.dampak_kebakaran && (
+            <div style={{ padding:'11px 0', borderTop:'1px solid #e2e8f0', fontSize:12 }}>
+              <div style={{ color:'#64748b', marginBottom:5 }}>Dampak Kebakaran</div>
+              <strong style={{ whiteSpace:'pre-wrap' }}>{data.dampak_kebakaran}</strong>
+            </div>
+          )}
+        </aside>
+      </div>
+
+      {/* Rincian dampak lengkap tetap menggunakan komponen dan data asli */}
+      {!isKerawanan && (
+        <section style={{ ...panelStyle, padding:16, marginTop:14 }}>
+          <h2 style={{ ...sectionTitleStyle, marginBottom:14 }}>Rincian Data Dampak Lengkap</h2>
+          <div className="row3">
+            <div className="col">
+              <StatisticList image="/images/death.png" imageSize={50} number={data.korban_meninggal || 0} metric="Jiwa" description="Hilang / Meninggal Dunia" />
+              <StatisticList image="/images/person.png" imageSize={50} number={data.korban_luka_luka || 0} metric="Jiwa" description="Luka-luka" />
+              <StatisticList image="/images/family.png" imageSize={50} number={data.korban_mengungsi || 0} metric="Jiwa" description="Menderita dan Terdampak bencana" />
+            </div>
+            <div className="col">
+              <StatisticList image="/images/house-lighter-pink.png" imageSize={50} number={data.rumah_rusak_ringan || 0} metric="Unit" description="Rumah Rusak Ringan" />
+              <StatisticList image="/images/house-pink.png" imageSize={50} number={data.rumah_rusak_sedang || 0} metric="Unit" description="Rumah Rusak Sedang" />
+              <StatisticList image="/images/house-red.png" imageSize={50} number={data.rumah_rusak_berat || 0} metric="Unit" description="Rumah Rusak Berat" />
+              <StatisticList image="/images/house-drowned.png" imageSize={50} number={data.rumah_rusak_terendam || 0} metric="Unit" description="Rumah Tergenang" />
+            </div>
+            <div className="col">
+              <StatisticList image="/images/bridge.png" imageSize={90} number={totalInfrastructure} metric="Unit" description={`Infrastruktur Rusak: ${data.infrastruktur_rusak_ringan || 0} ringan, ${data.infrastruktur_rusak_sedang || 0} sedang, ${data.infrastruktur_rusak_berat || 0} berat.`} />
+            </div>
+            <div className="col">
+              <StatisticList image="/images/trees.png" imageSize={70} number={data.luas_lokasi_kejadian || 0} metric="km²" description="Luas Lokasi Kejadian" />
+            </div>
+          </div>
+        </section>
       )}
 
       {/* Modal for Photo Gallery */}

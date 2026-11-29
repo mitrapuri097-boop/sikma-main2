@@ -19834,7 +19834,7 @@ app.get("/api/location-proximity", async (req, res) => {
 
   const mitigationLimit = Math.min(
     Math.max(Number(req.query.mitigationLimit) || 5, 1),
-    20,
+    100,
   );
 
   const incidentLimit = Math.min(
