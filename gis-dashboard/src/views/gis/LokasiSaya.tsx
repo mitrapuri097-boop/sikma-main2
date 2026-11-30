@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+﻿import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertTriangle, BellRing, CalendarDays, ChevronRight, CloudSun,
   Crosshair, Flame, Globe2, Info, LocateFixed, MapPin, ShieldAlert,
@@ -176,7 +176,8 @@ export default function CekLokasiSaya() {
   const [riskLayers, setRiskLayers] = useState<any[]>([]);
   const [nearbyThreats, setNearbyThreats] = useState<NearbyThreat[]>([]);
   const [nearbyMitigations, setNearbyMitigations] = useState<NearbyMitigation[]>([]);
-  const [selectedMitigationTypes, setSelectedMitigationTypes] = useState<string[]>(["sumur-bor"]);
+  const [mitigationSearchRadius, setMitigationSearchRadius] = useState(10000);
+  const [selectedMitigationTypes, setSelectedMitigationTypes] = useState<string[]>(MITIGATION_OPTIONS.map((option) => option.id));
   const [evacuationRoute, setEvacuationRoute] = useState<EvacuationRoute | null>(null);
   const [selectedMitigationId, setSelectedMitigationId] = useState<string | null>(null);
   const [routeState, setRouteState] = useState<"idle" | "loading" | "ready" | "error">("idle");
@@ -214,6 +215,7 @@ export default function CekLokasiSaya() {
     setMitigationItems([]);
     setRiskLayers([]);
     setNearbyMitigations([]);
+    setMitigationSearchRadius(10000);
     setGovernmentAlerts([]);
     setAdminArea(null);
     setRiskSourceTime(null);
@@ -316,49 +318,204 @@ export default function CekLokasiSaya() {
     const nearbyThreatTask = (async () => {
       setNearbyThreatState("loading");
       setNearbyThreatError("");
+
       try {
-        const proximityParams = new URLSearchParams({
-          latitude: String(lat),
-          longitude: String(lng),
-          radiusMeters: "10000",
-          threatLimit: "20",
-          mitigationLimit: "100",
-          incidentLimit: "1",
-          _: String(Date.now()),
-        });
-        const proximityResponse = await fetch(`${API_BASE}/api/location-proximity?${proximityParams.toString()}`, { cache: "no-store" });
-        if (!proximityResponse.ok) throw new Error(`API risiko sekitar HTTP ${proximityResponse.status}`);
-        const proximityPayload = await proximityResponse.json();
+        // Pencarian otomatis bertingkat:
+        // 10 km -> 25 km -> 50 km
+        const searchRadii = [10000, 25000, 50000];
+
+        let firstThreats: NearbyThreat[] = [];
+        let foundMitigations: NearbyMitigation[] = [];
+        let usedRadius = searchRadii[0];
+
+        for (const radiusMeters of searchRadii) {
+          const proximityParams = new URLSearchParams({
+            latitude: String(lat),
+            longitude: String(lng),
+            radiusMeters: String(radiusMeters),
+            threatLimit: "20",
+            mitigationLimit: "100",
+            incidentLimit: "1",
+            _: String(Date.now()),
+          });
+
+          console.info(
+            `[LokasiSaya] Memulai pencarian mitigasi radius ${radiusMeters / 1000} km`
+          );
+
+          const proximityResponse = await fetch(
+            `${API_BASE}/api/location-proximity?${proximityParams.toString()}`,
+            { cache: "no-store" }
+          );
+
+          if (!proximityResponse.ok) {
+            throw new Error(
+              `API risiko sekitar HTTP ${proximityResponse.status}`
+            );
+          }
+
+          const proximityPayload = await proximityResponse.json();
+
+          if (requestId !== requestSequence.current) return;
+
+          if (!proximityPayload?.success) {
+            throw new Error(
+              proximityPayload?.message ||
+              "Analisis risiko sekitar gagal."
+            );
+          }
+
+          // Ancaman tetap menggunakan hasil radius awal 10 km.
+          if (radiusMeters === searchRadii[0]) {
+            firstThreats = Array.isArray(proximityPayload.threats)
+              ? proximityPayload.threats
+              : [];
+          }
+
+          const rawMitigations = Array.isArray(proximityPayload.mitigations)
+            ? proximityPayload.mitigations
+            : [];
+
+          const normalizedMitigations: NearbyMitigation[] =
+            rawMitigations.map((item: any, index: number) => {
+              const latitude = Number(
+                item.latitude ??
+                item.lat ??
+                item.y ??
+                item.geometry?.coordinates?.[1]
+              );
+
+              const longitude = Number(
+                item.longitude ??
+                item.lng ??
+                item.lon ??
+                item.x ??
+                item.geometry?.coordinates?.[0]
+              );
+
+              const layerName = String(
+                item.layerName ??
+                item.layer_name ??
+                item.tableName ??
+                item.table_name ??
+                item.layer ??
+                ""
+              );
+
+              const type =
+                item.type ??
+                item.category ??
+                item.jenis ??
+                item.objectType ??
+                null;
+
+              const title = String(
+                item.title ??
+                item.name ??
+                item.nama ??
+                item.label ??
+                item.nama_objek ??
+                item.objectName ??
+                ""
+              ).trim();
+
+              return {
+                ...item,
+                id: String(
+                  item.id ??
+                  item.featureId ??
+                  item.feature_id ??
+                  `${layerName || "mitigasi"}-${index}`
+                ),
+                layerName,
+                type: type == null ? null : String(type),
+                title:
+                  title ||
+                  String(type || layerName || `Objek mitigasi ${index + 1}`),
+                latitude: Number.isFinite(latitude) ? latitude : null,
+                longitude: Number.isFinite(longitude) ? longitude : null,
+                distanceMeters:
+                  item.distanceMeters == null
+                    ? (
+                        item.distance_m == null
+                          ? null
+                          : Number(item.distance_m)
+                      )
+                    : Number(item.distanceMeters),
+              };
+            });
+
+          foundMitigations = normalizedMitigations;
+          usedRadius = radiusMeters;
+
+          // Hanya berhenti jika benar-benar ada titik dengan
+          // koordinat latitude dan longitude yang valid.
+          const hasCoordinates = normalizedMitigations.some((item) => {
+            const latitude = Number(item.latitude);
+            const longitude = Number(item.longitude);
+
+            return (
+              item.latitude != null &&
+              item.longitude != null &&
+              Number.isFinite(latitude) &&
+              Number.isFinite(longitude) &&
+              Math.abs(latitude) <= 90 &&
+              Math.abs(longitude) <= 180
+            );
+          });
+
+          console.info(
+            `[LokasiSaya] Radius ${radiusMeters / 1000} km:`,
+            normalizedMitigations.length,
+            "objek ditemukan."
+          );
+
+          if (hasCoordinates) {
+            console.info(
+              `[LokasiSaya] Titik mitigasi ditemukan. Pencarian berhenti pada ${radiusMeters / 1000} km.`
+            );
+            break;
+          }
+
+          if (radiusMeters === 10000) {
+            console.info(
+              "[LokasiSaya] Tidak ada titik dalam 10 km. Memperluas ke 25 km."
+            );
+          } else if (radiusMeters === 25000) {
+            console.info(
+              "[LokasiSaya] Tidak ada titik dalam 25 km. Memperluas ke 50 km."
+            );
+          }
+        }
+
         if (requestId !== requestSequence.current) return;
-        if (!proximityPayload?.success) throw new Error(proximityPayload?.message || "Analisis risiko sekitar gagal.");
-        setNearbyThreats(Array.isArray(proximityPayload.threats) ? proximityPayload.threats : []);
-        const rawMitigations = Array.isArray(proximityPayload.mitigations) ? proximityPayload.mitigations : [];
-        const normalizedMitigations: NearbyMitigation[] = rawMitigations.map((item: any, index: number) => {
-          const latitude = Number(item.latitude ?? item.lat ?? item.y ?? item.geometry?.coordinates?.[1]);
-          const longitude = Number(item.longitude ?? item.lng ?? item.lon ?? item.x ?? item.geometry?.coordinates?.[0]);
-          const layerName = String(item.layerName ?? item.layer_name ?? item.tableName ?? item.table_name ?? item.layer ?? "");
-          const type = item.type ?? item.category ?? item.jenis ?? item.objectType ?? null;
-          const title = String(item.title ?? item.name ?? item.nama ?? item.label ?? item.nama_objek ?? item.objectName ?? "").trim();
-          return {
-            ...item,
-            id: String(item.id ?? item.featureId ?? item.feature_id ?? `${layerName || "mitigasi"}-${index}`),
-            layerName,
-            type: type == null ? null : String(type),
-            title: title || String(type || layerName || `Objek mitigasi ${index + 1}`),
-            latitude: Number.isFinite(latitude) ? latitude : null,
-            longitude: Number.isFinite(longitude) ? longitude : null,
-            distanceMeters: item.distanceMeters == null ? (item.distance_m == null ? null : Number(item.distance_m)) : Number(item.distanceMeters),
-          };
-        });
-        setNearbyMitigations(normalizedMitigations);
+
+        setNearbyThreats(firstThreats);
+        setNearbyMitigations(foundMitigations);
+        setMitigationSearchRadius(usedRadius);
         setNearbyThreatState("ready");
+
+        if (foundMitigations.length === 0) {
+          console.info(
+            "[LokasiSaya] Tidak ditemukan fasilitas mitigasi sampai radius 50 km."
+          );
+        }
       } catch (error) {
         if (requestId !== requestSequence.current) return;
+
         setNearbyThreats([]);
         setNearbyMitigations([]);
         setNearbyThreatState("error");
-        setNearbyThreatError(error instanceof Error ? error.message : "Risiko sekitar tidak dapat dimuat.");
-        console.warn("[LokasiSaya] Risiko sekitar gagal:", error);
+        setNearbyThreatError(
+          error instanceof Error
+            ? error.message
+            : "Risiko sekitar tidak dapat dimuat."
+        );
+
+        console.warn(
+          "[LokasiSaya] Risiko sekitar gagal:",
+          error
+        );
       }
     })();
 
@@ -578,7 +735,7 @@ export default function CekLokasiSaya() {
         <div className="simiti-topbar-meta">
           <span className="simiti-online"><i /> Sistem Online</span>
           <span className="simiti-topbar-date"><CalendarDays size={18} /> {lastUpdated ? `${lastUpdated.toLocaleString("id-ID", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" })} WIB` : "Menunggu data"}</span>
-          <span className="simiti-user-avatar"><span>â—</span></span>
+          <span className="simiti-user-avatar"><span>●</span></span>
         </div>
       </header>
 
@@ -602,8 +759,8 @@ export default function CekLokasiSaya() {
             <div className="simiti-map-alert safe"><Info size={24} /><div><small>Identifikasi risiko BNPB</small><b>{riskState === "loading" ? "Mengambil layer InaRISK pada koordinat terpilih..." : riskState === "error" ? "Data InaRISK belum dapat dimuat" : data.risk.items.length ? `${data.risk.items.filter((item) => item.status !== "Tidak tersedia").length} layer berhasil diperiksa` : "Belum ada hasil identifikasi"}</b></div></div>
             {governmentAlerts.slice(0, 2).map((alert) => <div className="simiti-map-alert danger" key={alert.id}><AlertTriangle size={24} /><div><small>Peringatan aktif BMKG</small><b>{alert.event || alert.headline}</b></div><ChevronRight /></div>)}
           </div>
-          <div className="simiti-map-zoom"><button onClick={() => window.dispatchEvent(new CustomEvent("simiti-map-zoom", { detail: 1 }))}>+</button><button onClick={() => window.dispatchEvent(new CustomEvent("simiti-map-zoom", { detail: -1 }))}>âˆ’</button><button title="Gunakan lokasi GPS" onClick={useCurrentLocation}><LocateFixed size={20} /></button></div>
-          <div className="simiti-map-legend"><span><i className="gps-dot" /> Titik GPS</span><span><i className="radius-dot" /> Radius Â±200 m</span></div>
+          <div className="simiti-map-zoom"><button onClick={() => window.dispatchEvent(new CustomEvent("simiti-map-zoom", { detail: 1 }))}>+</button><button onClick={() => window.dispatchEvent(new CustomEvent("simiti-map-zoom", { detail: -1 }))}>−</button><button title="Gunakan lokasi GPS" onClick={useCurrentLocation}><LocateFixed size={20} /></button></div>
+          <div className="simiti-map-legend"><span><i className="gps-dot" /> Titik GPS</span><span><i className="radius-dot" /> Radius ±200 m</span></div>
           <button className="simiti-gps-refresh" onClick={useCurrentLocation} disabled={loading}><LocateFixed size={16} /> {gpsState === "requesting" || loading ? "Mengambil GPS..." : "Perbarui GPS"}</button>
         </article>
 
@@ -774,7 +931,7 @@ export default function CekLokasiSaya() {
             <h3 style={{ margin: 0, display: "flex", alignItems: "center", gap: 10, color: "#10243e", fontSize: 19, fontWeight: 800 }}><MapPin size={25} color="#0e7490" /> Peta Rute ke Lokasi Mitigasi Terdekat</h3>
             <span style={{ padding: "6px 11px", borderRadius: 999, background: routeState === "ready" ? "#dcfce7" : routeState === "error" ? "#fee2e2" : "#e0f2fe", color: routeState === "ready" ? "#166534" : routeState === "error" ? "#991b1b" : "#075985", fontSize: 11, fontWeight: 800, letterSpacing: ".04em" }}>{routeState === "ready" ? "RUTE TERSEDIA" : routeState === "error" ? "RUTE PERLU DIPERIKSA" : routeState === "loading" ? "MENGHITUNG RUTE" : "MENUNGGU DATA TUJUAN"}</span>
           </div>
-          <p style={{ margin: "0 0 16px", color: "#64748b", fontSize: 13, lineHeight: 1.6 }}>Titik awal menggunakan koordinat GPS/manual. Titik mitigasi sesuai kategori terpilih dalam radius 10 km ditampilkan pada peta. Klik marker untuk menentukan tujuan rute.</p>
+          <p style={{ margin: "0 0 16px", color: "#64748b", fontSize: 13, lineHeight: 1.6 }}>Titik awal menggunakan koordinat GPS/manual. Titik mitigasi sesuai kategori terpilih dicari bertingkat dalam radius 10, 25, hingga 50 km. Hasil pencarian menggunakan radius hingga 50 km. Klik marker untuk menentukan tujuan rute.</p>
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(145px, 1fr))", gap: 8, margin: "12px 0 16px" }}>
             {MITIGATION_OPTIONS.map((option) => {
               const checked = selectedMitigationTypes.includes(option.id);
@@ -792,7 +949,7 @@ export default function CekLokasiSaya() {
                 <MapContainer center={position} zoom={13} zoomControl scrollWheelZoom className="simiti-main-map" style={{ height: "100%", width: "100%" }}>
                   <TileLayer attribution='&copy; OpenStreetMap contributors' url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" />
                   <RouteMapFocus positions={evacuationRoute?.coordinates?.length ? evacuationRoute.coordinates : [position, ...nearbyBorewells.map((item) => [Number(item.latitude), Number(item.longitude)] as [number, number])]} />
-                  {evacuationRoute?.coordinates?.length ? <Polyline positions={evacuationRoute.coordinates} pathOptions={{ color: "#0e7490", weight: 6, opacity: 0.9 }}><Tooltip sticky>Rute menuju sumur bor terpilih</Tooltip></Polyline> : null}
+                  {evacuationRoute?.coordinates?.length ? <Polyline positions={evacuationRoute.coordinates} pathOptions={{ color: "#0e7490", weight: 6, opacity: 0.9 }}><Tooltip sticky>Rute menuju lokasi mitigasi terpilih</Tooltip></Polyline> : null}
                   <CircleMarker center={position} radius={9} pathOptions={{ color: "#fff", weight: 3, fillColor: "#2563eb", fillOpacity: 1 }}><Tooltip permanent direction="top">Lokasi Anda</Tooltip></CircleMarker>
                   {nearbyBorewells.map((item) => {
                     const isSelected = item.id === selectedBorewell?.id;
@@ -800,7 +957,7 @@ export default function CekLokasiSaya() {
                   })}
                 </MapContainer>
               </div>
-              <div style={{ display: "flex", gap: 12, flexWrap: "wrap", marginTop: 10, fontSize: 12, color: "#475569" }}><span>🔵 Lokasi Anda</span><span>🟢 Mitigasi terpilih (klik marker untuk tujuan)</span></div>
+              <div style={{ display: "flex", gap: 12, flexWrap: "wrap", marginTop: 10, fontSize: 12, color: "#475569" }}><span>Lokasi Anda</span><span>Mitigasi terpilih (klik marker untuk tujuan)</span></div>
               <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: 11, marginTop: 14 }}>
                 <div style={{ padding: 11, borderRadius: 10, background: "#eff6ff" }}><small style={{ color: "#1d4ed8" }}>TITIK AWAL</small><b style={{ display: "block", color: "#1e3a8a", fontSize: 13 }}>Lokasi GPS / manual</b></div>
                 <div style={{ padding: 11, borderRadius: 10, background: "#f0fdf4" }}><small style={{ color: "#15803d" }}>MITIGASI TERPILIH</small><b style={{ display: "block", color: "#14532d", fontSize: 13 }}>{selectedBorewell?.title || "Belum dipilih"}</b><small>{selectedBorewell?.layerName || "Layer mitigasi"}</small></div>
@@ -809,7 +966,7 @@ export default function CekLokasiSaya() {
               </div>
               <p style={{ margin: "10px 0 0", color: routeState === "error" ? "#b91c1c" : "#64748b", fontSize: 11 }}>{routeMessage || "Pilih marker mitigasi untuk melihat rute."} · Estimasi akses jalan, bukan jalur evakuasi resmi.</p>
             </>
-          ) : <div style={{ minHeight: 230, padding: 24, display: "grid", placeItems: "center", textAlign: "center", border: "1px dashed #94a3b8", borderRadius: 14, background: "#f8fafc" }}><MapPin size={36} color="#64748b" /><b>{nearbyThreatState === "loading" ? "Mencari objek mitigasi..." : "Mitigasi belum ditemukan"}</b><p style={{ color: "#64748b", fontSize: 12 }}>{routeMessage || "Belum ada fitur mitigasi berkoordinat dalam radius 10 km."}</p></div>}
+          ) : <div style={{ minHeight: 230, padding: 24, display: "grid", placeItems: "center", textAlign: "center", border: "1px dashed #94a3b8", borderRadius: 14, background: "#f8fafc" }}><MapPin size={36} color="#64748b" /><b>{nearbyThreatState === "loading" ? "Mencari objek mitigasi..." : "Mitigasi belum ditemukan"}</b><p style={{ color: "#64748b", fontSize: 12 }}>{routeMessage || "Belum ditemukan fasilitas mitigasi berkoordinat hingga radius 50 km."}</p></div>}
           <small style={{ display: "block", marginTop: 9, color: "#64748b" }}>Sumber tujuan: layer Mitigasi & Adaptasi yang dipublikasikan di SIMITI · Peta dasar: OpenStreetMap · Perhitungan rute: OSRM</small>
         </article>
         <article className="simiti-info-card coordinate-card">
@@ -865,7 +1022,7 @@ export default function CekLokasiSaya() {
           )}
           <div style={{ width: "100%", marginTop: 16, paddingTop: 14, borderTop: "1px solid #dbe5ef" }}>
             <div style={{ display: "flex", justifyContent: "space-between", gap: 10, flexWrap: "wrap", alignItems: "center" }}>
-              <b style={{ color: "#10243e" }}>Mitigasi Terpilih dalam Radius 10 km</b>
+              <b style={{ color: "#10243e" }}>Mitigasi Terpilih · Radius pencarian bertingkat</b>
               <small style={{ color: "#64748b" }}>Katalog layer Mitigasi & Adaptasi · radius 10 km</small>
             </div>
             {nearbyThreatState === "loading" ? (
@@ -883,7 +1040,7 @@ export default function CekLokasiSaya() {
                 ))}
               </div>
             ) : (
-              <p style={{ color: "#64748b", fontSize: 13, marginTop: 8 }}>Belum ditemukan titik mitigasi sesuai filter terpublikasi dalam radius 10 km dari koordinat ini.</p>
+              <p style={{ color: "#64748b", fontSize: 13, marginTop: 8 }}>Belum ditemukan titik mitigasi sesuai filter terpublikasi hingga radius 50 km dari koordinat ini.</p>
             )}
           </div>
           <div style={{ width: "100%", marginTop: 12, paddingTop: 12, borderTop: "1px solid #e2e8f0" }}>
@@ -892,8 +1049,9 @@ export default function CekLokasiSaya() {
           </div>
         </div>
       </section>
-      <footer className="simiti-location-footer"><span><i /> {coordinateMode === "manual" ? "UJI KOORDINAT MANUAL" : "GPS AKTIF"} Â· DATA PEMERINTAH</span><span>Terakhir diperbarui {lastUpdated ? `${lastUpdated.toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" })} WIB` : "Belum tersedia"}</span></footer>
+      <footer className="simiti-location-footer"><span><i /> {coordinateMode === "manual" ? "UJI KOORDINAT MANUAL" : "GPS AKTIF"} · DATA PEMERINTAH</span><span>Terakhir diperbarui {lastUpdated ? `${lastUpdated.toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" })} WIB` : "Belum tersedia"}</span></footer>
     </main>
   );
 }
+
 
