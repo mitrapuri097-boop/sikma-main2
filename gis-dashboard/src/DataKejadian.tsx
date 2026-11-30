@@ -159,6 +159,43 @@ const INDONESIA_BOUNDS: L.LatLngBoundsExpression = [
   [6.5, 142],
 ];
 
+// Pilihan kategori dipisah agar tiap jenis bencana dapat difilter sendiri.
+// Data lama yang masih menyimpan kategori gabungan tetap dikenali oleh filter.
+const DISASTER_TYPE_OPTIONS = [
+  "Kebakaran Hutan",
+  "Kekeringan",
+  "Tanah Longsor",
+  "Erosi",
+] as const;
+
+const normalizeDisasterText = (value: unknown) =>
+  String(value ?? "")
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\\u0300-\\u036f]/g, "")
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+
+const matchesDisasterType = (rawType: string, selectedType: string) => {
+  if (selectedType === "ALL") return true;
+
+  const raw = normalizeDisasterText(rawType);
+  const selected = normalizeDisasterText(selectedType);
+
+  if (!raw || !selected) return false;
+  if (raw === selected || raw.includes(selected)) return true;
+
+  // Padanan istilah yang umum ditemukan pada data kejadian lama.
+  const aliases: Record<string, string[]> = {
+    "kebakaran hutan": ["kebakaran hutan dan kekeringan", "kebakaran hutan lahan", "karhutla"],
+    "kekeringan": ["kebakaran hutan dan kekeringan", "kekeringan dan kebakaran hutan"],
+    "tanah longsor": ["tanah longsor dan erosi", "longsor", "gerakan tanah"],
+    "erosi": ["tanah longsor dan erosi", "erosi tanah"],
+  };
+
+  return (aliases[selected] || []).some((alias) => raw.includes(normalizeDisasterText(alias)));
+};
+
 const getEventColor = (type: string) => {
   const value = String(type || "Tidak diketahui");
   let hash = 0;
@@ -365,9 +402,11 @@ export default function DataKejadianEnterprise() {
   const [startDate, setStartDate] = useState("");
   const [endDate, setEndDate] = useState("");
 
+  const [mapReady, setMapReady] = useState(false);
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
-  const markerLayerRef = useRef<L.LayerGroup | null>(null);
+  const markerLayerRef = useRef<any>(null);
+  const selectedDasBoundaryRef = useRef<L.GeoJSON | null>(null);
 
   const load = async () => {
     setLoading(true);
@@ -436,13 +475,24 @@ export default function DataKejadianEnterprise() {
     loadAnalytics();
   }, []);
 
-  const types = useMemo(
-    () => [
-      "ALL",
-      ...Array.from(new Set(events.map((e) => e.type).filter(Boolean))).sort(),
-    ],
-    [events],
-  );
+  const types = useMemo(() => {
+    const splitCategoryNames = [
+      "kebakaran hutan dan kekeringan",
+      "kekeringan dan kebakaran hutan",
+      "tanah longsor dan erosi",
+    ];
+    const additionalTypes = Array.from(
+      new Set(events.map((event) => event.type).filter(Boolean)),
+    ).filter((eventType) => {
+      const normalized = normalizeDisasterText(eventType);
+      return !splitCategoryNames.includes(normalized) &&
+        !DISASTER_TYPE_OPTIONS.some((option) =>
+          normalizeDisasterText(option) === normalized
+        );
+    }).sort((a, b) => a.localeCompare(b, "id"));
+
+    return ["ALL", ...DISASTER_TYPE_OPTIONS, ...additionalTypes];
+  }, [events]);
 
 
   // Pencarian administrasi berdasarkan level yang dipilih pengguna.
@@ -557,7 +607,9 @@ export default function DataKejadianEnterprise() {
       const matchDas = !selectedDasName || e.das.toLowerCase() === selectedDasName ||
         e.location.toLowerCase().includes(selectedDasName);
 
-      const matchType = type === "ALL" || e.type === type;
+      // Kategori gabungan dari data lama tetap masuk ke masing-masing
+      // filter kategori tunggal yang relevan.
+      const matchType = matchesDisasterType(e.type, type);
 
       const matchStart = !startDate || e.date >= startDate;
 
@@ -758,81 +810,332 @@ export default function DataKejadianEnterprise() {
     const container = mapContainerRef.current;
     if (!container || mapRef.current) return;
 
-    const map = L.map(container, {
-      zoomControl: true,
-      scrollWheelZoom: true,
-      minZoom: 3,
-      maxZoom: 13,
-    });
+    let cancelled = false;
+    let resizeObserver: ResizeObserver | null = null;
 
-    L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
-      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
-      maxZoom: 19,
-    }).addTo(map);
+    const initializeMap = async () => {
+      try {
+        (window as any).L = L;
 
-    map.fitBounds(INDONESIA_BOUNDS, { padding: [18, 18] });
+        const addCss = (id: string, href: string) => {
+          if (document.getElementById(id)) return;
 
-    const markerLayer = L.layerGroup().addTo(map);
-    mapRef.current = map;
-    markerLayerRef.current = markerLayer;
+          const link = document.createElement("link");
+          link.id = id;
+          link.rel = "stylesheet";
+          link.href = href;
+          document.head.appendChild(link);
+        };
 
-    const resizeObserver = new ResizeObserver(() => {
-      map.invalidateSize();
-    });
-    resizeObserver.observe(container);
+        addCss(
+          "smiti-datakejadian-cluster-css",
+          "https://unpkg.com/leaflet.markercluster@1.5.3/dist/MarkerCluster.css"
+        );
+
+        addCss(
+          "smiti-datakejadian-cluster-default-css",
+          "https://unpkg.com/leaflet.markercluster@1.5.3/dist/MarkerCluster.Default.css"
+        );
+
+        if (typeof (L as any).markerClusterGroup !== "function") {
+          await new Promise<void>((resolve, reject) => {
+            const existing = document.getElementById(
+              "smiti-datakejadian-cluster-js"
+            ) as HTMLScriptElement | null;
+
+            if (existing) {
+              const started = Date.now();
+
+              const timer = window.setInterval(() => {
+                if (typeof (L as any).markerClusterGroup === "function") {
+                  window.clearInterval(timer);
+                  resolve();
+                } else if (Date.now() - started > 15000) {
+                  window.clearInterval(timer);
+                  reject(new Error("Timeout memuat MarkerCluster"));
+                }
+              }, 100);
+
+              return;
+            }
+
+            const script = document.createElement("script");
+            script.id = "smiti-datakejadian-cluster-js";
+            script.src =
+              "https://unpkg.com/leaflet.markercluster@1.5.3/dist/leaflet.markercluster.js";
+            script.async = true;
+            script.onload = () => resolve();
+            script.onerror = () =>
+              reject(new Error("Gagal memuat Leaflet MarkerCluster"));
+
+            document.head.appendChild(script);
+          });
+        }
+
+        if (cancelled) return;
+
+        const map = L.map(container, {
+          zoomControl: true,
+          scrollWheelZoom: true,
+          minZoom: 3,
+          maxZoom: 13,
+        });
+
+        L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+          attribution:
+            '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+          maxZoom: 19,
+        }).addTo(map);
+
+        map.fitBounds(INDONESIA_BOUNDS, {
+          padding: [18, 18],
+        });
+
+        // Gunakan cluster jika plugin berhasil dimuat.
+        // Jika CDN gagal, peta tetap menampilkan marker biasa.
+        const cluster =
+          typeof (L as any).markerClusterGroup === "function"
+            ? (L as any).markerClusterGroup({
+                maxClusterRadius: 65,
+                spiderfyOnMaxZoom: true,
+                showCoverageOnHover: false,
+                zoomToBoundsOnClick: true,
+                removeOutsideVisibleBounds: true,
+              })
+            : L.layerGroup();
+
+        cluster.addTo(map);
+
+        if (cancelled) {
+          map.remove();
+          return;
+        }
+
+        mapRef.current = map;
+        markerLayerRef.current = cluster;
+
+        resizeObserver = new ResizeObserver(() => {
+          map.invalidateSize();
+        });
+
+        resizeObserver.observe(container);
+
+        setMapReady(true);
+
+        if (typeof (L as any).markerClusterGroup !== "function") {
+          console.warn(
+            "[DataKejadian] MarkerCluster tidak tersedia, menggunakan marker biasa."
+          );
+        }
+      } catch (error) {
+        console.error(
+          "Gagal menginisialisasi peta DataKejadian:",
+          error
+        );
+      }
+    };
+
+    void initializeMap();
 
     return () => {
-      resizeObserver.disconnect();
-      map.remove();
+      cancelled = true;
+      resizeObserver?.disconnect();
+
+      mapRef.current?.remove();
       mapRef.current = null;
       markerLayerRef.current = null;
+      selectedDasBoundaryRef.current = null;
     };
   }, []);
+  // Render batas DAS terpilih seperti pada Kerawanan.tsx.
+  // Geometri berasal dari hasil /api/das/search (properti geom).
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+
+    if (selectedDasBoundaryRef.current) {
+      map.removeLayer(selectedDasBoundaryRef.current);
+      selectedDasBoundaryRef.current = null;
+    }
+
+    const geometry = selectedDas?.geom;
+    if (!geometry) return;
+
+    try {
+      const boundary = L.geoJSON(
+        {
+          type: "Feature",
+          geometry,
+          properties: {
+            nama_das:
+              selectedDas.nama_das ||
+              selectedDas.label ||
+              selectedDas.nama ||
+              selectedDas.name ||
+              "DAS terpilih",
+          },
+        } as GeoJSON.Feature,
+        {
+          style: {
+            color: "#2563eb",
+            weight: 3,
+            opacity: 1,
+            fillColor: "#60a5fa",
+            fillOpacity: 0.14,
+            dashArray: "7 4",
+          },
+        },
+      );
+
+      boundary.addTo(map);
+      selectedDasBoundaryRef.current = boundary;
+
+      const bounds = boundary.getBounds();
+      if (bounds.isValid()) {
+        map.fitBounds(bounds, { padding: [28, 28], maxZoom: 10 });
+      }
+
+      console.info("DAS terpilih ditampilkan pada peta:", {
+        name:
+          selectedDas.nama_das ||
+          selectedDas.label ||
+          selectedDas.nama ||
+          selectedDas.name,
+        geometryType: geometry.type,
+      });
+    } catch (error) {
+      console.error("Gagal menampilkan batas DAS terpilih:", error);
+    }
+
+    return () => {
+      if (selectedDasBoundaryRef.current) {
+        map.removeLayer(selectedDasBoundaryRef.current);
+        selectedDasBoundaryRef.current = null;
+      }
+    };
+  }, [selectedDas, mapReady]);
 
   useEffect(() => {
-    const markerLayer = markerLayerRef.current;
-    if (!markerLayer) return;
+    const cluster = markerLayerRef.current;
 
-    markerLayer.clearLayers();
+    if (!mapReady || !cluster) return;
+
+    cluster.clearLayers();
+
+    const getMeta = (rawType: string) => {
+      const value = String(rawType || "").toLowerCase();
+
+      if (value.includes("banjir")) {
+        return { label: "Banjir", icon: "💧", color: "#2563eb" };
+      }
+
+      if (value.includes("longsor") || value.includes("erosi")) {
+        return { label: "Longsor", icon: "⛰️", color: "#f59e0b" };
+      }
+
+      if (value.includes("kebakaran") || value.includes("karhutla")) {
+        return { label: "Kebakaran", icon: "🔥", color: "#ef4444" };
+      }
+
+      if (value.includes("kekeringan")) {
+        return { label: "Kekeringan", icon: "☀️", color: "#d97706" };
+      }
+
+      if (value.includes("abrasi")) {
+        return { label: "Abrasi", icon: "🌊", color: "#0891b2" };
+      }
+
+      return {
+        label: rawType || "Lainnya",
+        icon: "⚠️",
+        color: getEventColor(rawType),
+      };
+    };
 
     mappedEvents.forEach((event) => {
       const latitude = Number(event.latitude);
       const longitude = Number(event.longitude);
-      const color = getEventColor(event.type);
+
+      if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) {
+        return;
+      }
+
+      const meta = getMeta(event.type);
+
+      const icon = L.divIcon({
+        className: "smiti-event-marker",
+        html: `
+          <div style="
+            width:44px;
+            height:44px;
+            border-radius:50%;
+            background:${meta.color};
+            border:3px solid #fff;
+            display:flex;
+            align-items:center;
+            justify-content:center;
+            font-size:20px;
+            box-shadow:0 5px 18px rgba(15,23,42,.3);
+            cursor:pointer;
+          ">${meta.icon}</div>
+        `,
+        iconSize: [44, 44],
+        iconAnchor: [22, 22],
+      });
 
       const popup = `
-        <div style="min-width:190px;font-family:Arial,sans-serif">
-          <div style="font-size:10px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:#059669;margin-bottom:6px">
-            ${escapeHtml(event.type)}
+        <div style="min-width:230px;font-family:system-ui,sans-serif">
+          <div style="font-weight:900;font-size:13px;color:#0f172a">
+            ${escapeHtml(event.location || "Kejadian tanpa judul")}
           </div>
-          <div style="font-size:13px;font-weight:700;color:#0f172a;margin-bottom:5px">
-            ${escapeHtml(event.location)}
+
+          <div style="
+            margin-top:6px;
+            font-size:11px;
+            font-weight:700;
+            color:${meta.color};
+          ">
+            ${meta.icon} ${escapeHtml(meta.label)}
           </div>
-          <div style="font-size:11px;color:#64748b">
-            ${escapeHtml(event.date ? formatDate(event.date) : "Tanggal tidak tersedia")}
-          </div>
-          <div style="font-size:10px;color:#94a3b8;margin-top:6px">
-            ${latitude.toFixed(5)}, ${longitude.toFixed(5)}
+
+          <div style="
+            margin-top:8px;
+            border-top:1px solid #e2e8f0;
+            padding-top:8px;
+            font-size:11px;
+            line-height:1.8;
+            color:#475569;
+          ">
+            <b>Tanggal:</b> ${escapeHtml(
+              event.date ? formatDate(event.date) : "Tidak tersedia"
+            )}<br/>
+            <b>DAS:</b> ${escapeHtml(event.das || "-")}<br/>
+            <b>Koordinat:</b> ${latitude.toFixed(5)}, ${longitude.toFixed(5)}
           </div>
         </div>
       `;
 
-      L.circleMarker([latitude, longitude], {
-        radius: 7,
-        color: "#ffffff",
-        weight: 2,
-        fillColor: color,
-        fillOpacity: 0.9,
-      })
-        .bindPopup(popup)
-        .bindTooltip(escapeHtml(event.location), {
-          direction: "top",
-          offset: [0, -7],
-        })
-        .addTo(markerLayer);
-    });
-  }, [mappedEvents]);
+      const marker = L.marker([latitude, longitude], {
+        icon,
+        riseOnHover: true,
+      });
 
+      marker.bindPopup(popup);
+
+      marker.bindTooltip(escapeHtml(event.location || ""), {
+        direction: "top",
+        offset: [0, -22],
+      });
+
+      cluster.addLayer(marker);
+    });
+
+    console.info(
+      "[DataKejadian] Marker diperbarui:",
+      mappedEvents.length,
+      "titik"
+    );
+  }, [mappedEvents, mapReady]);
   const reset = () => {
     setAdminLevel("provinsi");
     setAreaQuery("");
@@ -1054,12 +1357,9 @@ export default function DataKejadianEnterprise() {
                   <MapPin size={18} />
                 </div>
                 <div>
-                  <p className="text-sm font-bold text-slate-800">
-                    Ringkasan Sebaran pada Peta
-                  </p>
-                  <p className="mt-1 text-xs text-slate-500">
-                    Sebaran titik kejadian berdasarkan koordinat pada data dan filter aktif.
-                  </p>
+                  <p className="text-xs leading-relaxed text-slate-600">
+  Pemetaan lokasi kejadian berdasarkan koordinat geografis dan seluruh filter analitik yang sedang aktif.
+</p>
                 </div>
               </div>
 
