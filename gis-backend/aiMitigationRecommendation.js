@@ -20,6 +20,7 @@
  */
 
 const crypto = require("crypto");
+const { AsyncLocalStorage } = require("async_hooks");
 const express = require("express");
 const jwt = require("jsonwebtoken");
 const OpenAI = require("openai");
@@ -205,12 +206,18 @@ function quoteIdent(name) {
   return `"${String(name).replace(/"/g, '""')}"`;
 }
 
+// Batas waktu minimum per permintaan. Analisis DAS/wilayah besar menaikkan
+// batas semua query di dalamnya tanpa mengubah setiap pemanggil.
+const queryScope = new AsyncLocalStorage();
+
 /** Jalankan query dengan statement_timeout lokal agar wilayah besar tidak menggantung. */
 async function queryWithTimeout(pool, sql, params, timeoutMs = QUERY_TIMEOUT_MS) {
+  const floor = Number(queryScope.getStore()?.minTimeoutMs || 0);
+  const effective = Math.max(1000, Number(timeoutMs) | 0, floor | 0);
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
-    await client.query(`SET LOCAL statement_timeout = ${Math.max(1000, Number(timeoutMs) | 0)}`);
+    await client.query(`SET LOCAL statement_timeout = ${effective}`);
     const result = await client.query(sql, params);
     await client.query("COMMIT");
     return result;
@@ -643,6 +650,126 @@ function resolveArea(context) {
   }
 
   return null;
+}
+
+// ------------------------------------------------------------------
+// Analisis per DAS. Geometri DAS diambil di server dari das_adm (gabungan
+// seluruh potongan per administrasi), bukan dikirim browser: geometri utuh
+// DAS besar bisa beberapa MB (Kapuas ±3,4 MB) dan melewati batas 5 MiB.
+// ------------------------------------------------------------------
+const DAS_TABLE = "das_adm";
+
+/** Toleransi penyederhanaan batas DAS untuk analisis (derajat). */
+function dasAnalysisTolerance(areaM2) {
+  const km2 = Number(areaM2 || 0) / 1e6;
+  if (km2 > 20000) return 0.002; // ±200 m
+  if (km2 > 5000) return 0.001; // ±100 m
+  if (km2 > 1000) return 0.0005;
+  return 0.0002; // ±20 m
+}
+
+function dasRequest(context) {
+  const area = context?.area || {};
+  const isDas = [area.level, context?.area_source, context?.location_mode].some(
+    (v) => String(v || "").trim().toLowerCase() === "das",
+  );
+  if (!isDas) return null;
+  const name = String(area.das_name || context?.das_name || context?.das || area.label || "")
+    .trim()
+    .replace(/^DAS\s+/i, "");
+  return name ? name : null;
+}
+
+/** Ambil batas DAS (disederhanakan) + luas; null bila DAS tidak ditemukan. */
+async function resolveDasArea(pool, dasName) {
+  const geomExpr = "ST_SetSRID(ST_Force2D(COALESCE(d.geom_valid, d.geom)), 4326)";
+  const base = await queryWithTimeout(
+    pool,
+    `SELECT MAX(d.nama_das) AS nama_das,
+            MAX(d.kode_das::text) AS kode_das,
+            ST_Area(ST_Transform(ST_Union(${geomExpr}), 6933))::float8 AS luas_m2
+     FROM ${DAS_TABLE} d
+     WHERE LOWER(TRIM(d.nama_das)) = LOWER(TRIM($1))`,
+    [dasName],
+    LARGE_SUMMARY_TIMEOUT_MS,
+  );
+  const row = base.rows?.[0];
+  if (!row?.nama_das || !(Number(row.luas_m2) > 0)) return null;
+  const tolerance = dasAnalysisTolerance(row.luas_m2);
+  const shape = await queryWithTimeout(
+    pool,
+    `SELECT ST_AsGeoJSON(
+              ST_CollectionExtract(
+                ST_MakeValid(ST_SimplifyPreserveTopology(ST_Union(${geomExpr}), $2)), 3),
+              6) AS gj
+     FROM ${DAS_TABLE} d
+     WHERE LOWER(TRIM(d.nama_das)) = LOWER(TRIM($1))`,
+    [dasName, tolerance],
+    LARGE_SUMMARY_TIMEOUT_MS,
+  );
+  const gj = shape.rows?.[0]?.gj;
+  if (!gj) return null;
+  return {
+    label: `DAS ${row.nama_das}`,
+    level: "das",
+    das_name: row.nama_das,
+    geom: JSON.parse(gj),
+    das: {
+      nama_das: row.nama_das,
+      kode_das: row.kode_das || null,
+      luas_ha: Math.round(Number(row.luas_m2) / 100) / 100,
+      simplify_tolerance_deg: tolerance,
+    },
+  };
+}
+
+/**
+ * Konteks khas DAS: wilayah administrasi yang dilintasi (kolom wadmpr/wadmkk/
+ * wadmkc das_adm), berguna untuk koordinasi lintas kabupaten. Hulu–hilir tidak
+ * dihitung karena data elevasi/jaringan sungai belum ada.
+ */
+async function loadDasContext(pool, dasInfo) {
+  if (!dasInfo?.nama_das) return null;
+  try {
+    const geomExpr = "ST_SetSRID(ST_Force2D(COALESCE(d.geom_valid, d.geom)), 4326)";
+    const result = await queryWithTimeout(
+      pool,
+      `SELECT NULLIF(BTRIM(d.wadmpr), '') AS provinsi,
+              NULLIF(BTRIM(d.wadmkk), '') AS kab_kota,
+              COUNT(DISTINCT NULLIF(BTRIM(d.wadmkc), ''))::int AS jumlah_kecamatan,
+              SUM(ST_Area(ST_Transform(${geomExpr}, 6933)))::float8 AS luas_m2
+       FROM ${DAS_TABLE} d
+       WHERE LOWER(TRIM(d.nama_das)) = LOWER(TRIM($1))
+       GROUP BY 1, 2
+       ORDER BY luas_m2 DESC`,
+      [dasInfo.nama_das],
+      LARGE_SUMMARY_TIMEOUT_MS,
+    );
+    const rows = result.rows || [];
+    const total = rows.reduce((sum, r) => sum + Number(r.luas_m2 || 0), 0);
+    const kabupaten = rows.map((r) => ({
+      provinsi: r.provinsi,
+      kab_kota: r.kab_kota,
+      jumlah_kecamatan: Number(r.jumlah_kecamatan || 0),
+      luas_ha: Math.round(Number(r.luas_m2 || 0) / 100) / 100,
+      persen_das: total > 0 ? Math.round((Number(r.luas_m2 || 0) / total) * 1000) / 10 : null,
+    }));
+    const provinsi = Array.from(new Set(kabupaten.map((k) => k.provinsi).filter(Boolean)));
+    return {
+      ...dasInfo,
+      jumlah_provinsi: provinsi.length,
+      provinsi,
+      jumlah_kab_kota: kabupaten.length,
+      jumlah_kecamatan: kabupaten.reduce((sum, k) => sum + k.jumlah_kecamatan, 0),
+      kab_kota: kabupaten.slice(0, 25),
+      lintas_kabupaten: kabupaten.length > 1,
+      catatan:
+        "Pembagian hulu–tengah–hilir belum dapat dihitung: data elevasi/DEM dan jaringan sungai belum tersedia di SIMITI.",
+    };
+  } catch (error) {
+    console.warn("[AI MITIGATION] DAS context failed:", error?.code || error?.message);
+    return { ...dasInfo, catatan: "Rincian wilayah administrasi DAS gagal dibaca." };
+  }
 }
 
 function getCatalogItems(hazard) {
@@ -1439,6 +1566,7 @@ const SYSTEM_PROMPT = [
   "Lokasi prioritas (priority_locations) ditentukan GIS; jangan membuat atau mengubah koordinat.",
   "Jangan mengklaim kondisi hulu-hilir, hujan, geologi, lereng, atau area terbakar jika evidence tidak mendukung.",
   "user_selected_layers (bila ada) adalah layer tambahan yang dicentang pengguna di peta; pakai sebagai bukti hanya bila relevan, sebut nama tabelnya, dan abaikan yang berstatus failed/no_overlap/not_spatial selain menyebutnya sebagai keterbatasan.",
+  "Bila das_context ada, unit analisis adalah Daerah Aliran Sungai: susun rekomendasi dengan pendekatan pengelolaan DAS terpadu, sebut nama DAS, dan bila lintas_kabupaten=true tekankan koordinasi antar kabupaten/kota yang tercantum di das_context. Jangan menyebut bagian hulu, tengah, atau hilir karena pembagiannya belum tersedia di data.",
   "Gunakan Bahasa Indonesia yang ringkas dan teknis.",
 ].join(" ");
 
@@ -1484,7 +1612,26 @@ function compactEvidenceForPrompt(evidence) {
       })),
     },
     user_selected_layers: evidence.user_layers || null,
+    das_context: compactDasContext(evidence.das_context),
     limitations: evidence.limitations,
+  };
+}
+
+function compactDasContext(das) {
+  if (!das) return null;
+  return {
+    nama_das: das.nama_das,
+    kode_das: das.kode_das || null,
+    luas_ha: das.luas_ha,
+    jumlah_provinsi: das.jumlah_provinsi ?? null,
+    provinsi: (das.provinsi || []).slice(0, 6),
+    jumlah_kab_kota: das.jumlah_kab_kota ?? null,
+    jumlah_kecamatan: das.jumlah_kecamatan ?? null,
+    lintas_kabupaten: das.lintas_kabupaten ?? null,
+    kab_kota_terluas: (das.kab_kota || []).slice(0, 8).map((k) => ({
+      kab_kota: k.kab_kota, provinsi: k.provinsi, persen_das: k.persen_das,
+    })),
+    catatan: das.catatan || null,
   };
 }
 
@@ -1519,8 +1666,47 @@ function createAiMitigationRecommendationRouter(pool) {
     }),
   );
 
-  router.post("/mitigation-recommendation", aiAuth, aiRateLimit, async (req, res) => {
+  const recommendationHandler = async (req, res) => {
     const context = req.body?.context || {};
+
+    // Mode DAS: batas DAS diambil dari das_adm di server berdasarkan namanya.
+    const dasName = dasRequest(context);
+    let dasInfo = null;
+    let dasContext = null;
+    // Semua respons (termasuk short-circuit & error) membawa das_context.
+    const sendJson = res.json.bind(res);
+    res.json = (payload) =>
+      sendJson(
+        dasContext && payload && typeof payload === "object" && !payload.das_context
+          ? { ...payload, analysis_unit: "das", das_context: dasContext }
+          : payload,
+      );
+    if (dasName) {
+      try {
+        const dasArea = await resolveDasArea(pool, dasName);
+        if (!dasArea) {
+          return res.status(404).json({
+            success: false,
+            code: "DAS_NOT_FOUND",
+            message: `DAS "${dasName}" tidak ditemukan di tabel ${DAS_TABLE}.`,
+          });
+        }
+        context.area = dasArea;
+        context.selected_areas = [];
+        context.selected_region = dasArea.label;
+        dasInfo = dasArea.das;
+        dasContext = await loadDasContext(pool, dasInfo);
+      } catch (error) {
+        const timedOut = error?.code === "57014";
+        return res.status(timedOut ? 504 : 500).json({
+          success: false,
+          code: timedOut ? "EVIDENCE_TIMEOUT" : "DAS_LOAD_FAILED",
+          message: timedOut
+            ? "Batas DAS terlalu besar untuk dibaca dalam batas waktu."
+            : "Gagal membaca batas DAS dari database.",
+        });
+      }
+    }
     const requestedHazard = String(context.hazard || "").toLowerCase().trim().replace(/\s+/g, "_");
     // "auto"/"semua"/kosong: backend menyaring semua hazard dan memilih yang
     // paling dominan di wilayah (dipakai saat wilayah tidak punya titik kejadian).
@@ -1626,6 +1812,7 @@ function createAiMitigationRecommendationRouter(pool) {
     }
 
     const { geometry, evidence, mapLayers } = spatial;
+    if (dasContext) evidence.das_context = dasContext;
     const areaLabel = areaLabelEarly;
     const eventCount = evidence.event_history.available ? Number(evidence.event_history.count || 0) : null;
 
@@ -1698,6 +1885,7 @@ function createAiMitigationRecommendationRouter(pool) {
       const prompt = {
         area: areaLabel,
         admin_level: area.level || null,
+        analysis_unit: dasContext ? "das" : "administrasi",
         hazard,
         hazard_source: hazardSource,
         hazard_screening: hazardScreening
@@ -1808,7 +1996,15 @@ function createAiMitigationRecommendationRouter(pool) {
         },
       });
     }
-  });
+  };
+
+  // DAS dan wilayah besar mendapat batas waktu query yang lebih longgar.
+  router.post("/mitigation-recommendation", aiAuth, aiRateLimit, (req, res) =>
+    queryScope.run(
+      { minTimeoutMs: dasRequest(req.body?.context) ? LARGE_SUMMARY_TIMEOUT_MS : 0 },
+      () => recommendationHandler(req, res),
+    ),
+  );
 
   return router;
 }
@@ -1831,5 +2027,12 @@ module.exports = {
     areaInTableSrid,
     compactEvidenceForPrompt,
     buildResponseSchema,
+    queryWithTimeout,
+    queryScope,
+    dasRequest,
+    dasAnalysisTolerance,
+    resolveDasArea,
+    loadDasContext,
+    compactDasContext,
   },
 };
