@@ -54,7 +54,10 @@ export default function EnterpriseLayout() {
     location.pathname === "/gis/lokasi-saya" ||
     location.pathname === "/lokasi-saya";
 
-  const isWebGISCanvas = isWebGIS && !isLocationPage;
+  // Halaman tambah data adalah form panjang, bukan workspace peta.
+  // Jangan masukkan /gis/add-data ke canvas overflow-hidden.
+  const isAddDataPage = location.pathname.replace(/\/$/, "") === "/gis/add-data";
+  const isWebGISCanvas = isWebGIS && !isLocationPage && !isAddDataPage;
 
   const isRecommendation = location.pathname === "/rekomendasi";
 

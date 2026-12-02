@@ -47,7 +47,7 @@ const SECTION_OPTIONS: Array<{
   },
 ];
 
-const ALLOWED_EXTENSIONS = ["shp", "shx", "dbf", "prj", "cpg", "sbn", "sbx"];
+const ALLOWED_EXTENSIONS = ["json", "shp", "shx", "dbf", "prj", "cpg", "sbn", "sbx"];
 
 const CORE_EXTENSIONS = ["shp", "shx", "dbf"];
 
@@ -165,8 +165,14 @@ const TambahDataSpasial = () => {
     [uploadedFiles],
   );
 
+  const hasJson = useMemo(
+    () => uploadedFiles.length === 1 && getExtension(uploadedFiles[0]?.name || "") === "json",
+    [uploadedFiles],
+  );
+
   const canPublish =
-    !isUploading && Boolean(newLayerName.trim()) && hasShp && hasDbf;
+    !isUploading && Boolean(newLayerName.trim()) &&
+    (hasJson || (hasShp && hasDbf));
 
   /*
    * ============================================================
@@ -200,11 +206,19 @@ const TambahDataSpasial = () => {
    */
 
   const handleFileChange = (event: React.ChangeEvent<HTMLInputElement>) => {
-    const files = Array.from(event.target.files || []).filter((file) =>
+    const selected = Array.from(event.target.files || []).filter((file) =>
       ALLOWED_EXTENSIONS.includes(getExtension(file.name)),
     );
+    const hasJsonSelected = selected.some((file) => getExtension(file.name) === "json");
+    const files = hasJsonSelected
+      ? selected.filter((file) => getExtension(file.name) === "json").slice(0, 1)
+      : selected;
 
-    setErrorMessage("");
+    setErrorMessage(
+      hasJsonSelected && selected.length > 1
+        ? "File JSON dipilih sendiri; komponen Shapefile lain tidak disertakan."
+        : "",
+    );
     setSuccessMessage("");
     setUploadedFiles(files);
   };
@@ -220,11 +234,19 @@ const TambahDataSpasial = () => {
 
     if (isUploading) return;
 
-    const files = Array.from(event.dataTransfer.files).filter((file) =>
+    const selected = Array.from(event.dataTransfer.files).filter((file) =>
       ALLOWED_EXTENSIONS.includes(getExtension(file.name)),
     );
+    const hasJsonSelected = selected.some((file) => getExtension(file.name) === "json");
+    const files = hasJsonSelected
+      ? selected.filter((file) => getExtension(file.name) === "json").slice(0, 1)
+      : selected;
 
-    setErrorMessage("");
+    setErrorMessage(
+      hasJsonSelected && selected.length > 1
+        ? "File JSON dipilih sendiri; komponen Shapefile lain tidak disertakan."
+        : "",
+    );
     setSuccessMessage("");
     setUploadedFiles(files);
   };
@@ -255,17 +277,12 @@ const TambahDataSpasial = () => {
      */
 
     if (uploadedFiles.length === 0) {
-      setErrorMessage("Dataset Shapefile wajib diupload.");
+      setErrorMessage("Unggah satu file JSON (GeoJSON/API TMAT) atau paket Shapefile.");
       return;
     }
 
-    if (!hasShp) {
-      setErrorMessage("File .SHP wajib tersedia sebelum publikasi.");
-      return;
-    }
-
-    if (!hasDbf) {
-      setErrorMessage("File .DBF wajib tersedia sebelum publikasi.");
+    if (!hasJson && (!hasShp || !hasDbf)) {
+      setErrorMessage("Untuk Shapefile, file .SHP dan .DBF wajib tersedia. JSON diunggah sebagai satu file tersendiri.");
       return;
     }
 
@@ -734,7 +751,7 @@ const TambahDataSpasial = () => {
                   </div>
 
                   <h2 className="mt-1 text-sm font-bold text-slate-800">
-                    Upload paket Shapefile
+                    Upload JSON / paket Shapefile
                   </h2>
                 </div>
                 <div className="flex w-full flex-col items-start gap-3 lg:absolute lg:right-6 lg:top-5 lg:w-[360px] lg:items-start">
@@ -752,7 +769,7 @@ const TambahDataSpasial = () => {
               <div className="p-5">
                 <div className="space-y-3">
                   {[
-                    ["01", "Validasi", hasShp],
+                    ["01", "Validasi", hasJson || (hasShp && hasDbf)],
                     ["02", "Upload", uploadProgress >= 100],
                     ["03", "Import GIS", insertProgress >= 100],
                     ["04", "Publish", insertProgress >= 100],
@@ -868,7 +885,7 @@ const TambahDataSpasial = () => {
                   id="shapefileInput"
                   type="file"
                   multiple
-                  accept=".shp,.shx,.dbf,.prj,.cpg,.sbn,.sbx"
+                  accept=".json,.shp,.shx,.dbf,.prj,.cpg,.sbn,.sbx"
                   onChange={handleFileChange}
                   className="hidden"
                   disabled={isUploading}
@@ -910,11 +927,11 @@ const TambahDataSpasial = () => {
                     </div>
 
                     <div className="mt-1 text-[11px] text-slate-400">
-                      Paket Shapefile multi-file didukung
+                      JSON GeoJSON / response API TMAT, atau paket Shapefile multi-file
                     </div>
 
                     <div className="mt-4 flex flex-wrap justify-center gap-1.5">
-                      {["SHP", "SHX", "DBF", "PRJ", "CPG"].map((extension) => (
+                      {["JSON", "SHP", "SHX", "DBF", "PRJ", "CPG"].map((extension) => (
                         <span
                           key={extension}
                           className="rounded-md border border-slate-200 bg-white px-2 py-1 text-[8px] font-black tracking-wider text-slate-500"
@@ -925,8 +942,8 @@ const TambahDataSpasial = () => {
                     </div>
 
                     <div className="mt-3 text-[9px] text-slate-400">
-                      <b className="text-slate-600">.SHP wajib.</b> File
-                      pendukung lain akan ikut dikirim ke server.
+                      <b className="text-slate-600">JSON satu file</b> atau
+                      <b className="text-slate-600"> .SHP + .DBF</b>. File pendukung Shapefile ikut dikirim ke server.
                     </div>
                   </label>
                 ) : (
@@ -941,7 +958,7 @@ const TambahDataSpasial = () => {
 
                         <div>
                           <div className="text-[11px] font-bold text-emerald-800">
-                            Dataset terdeteksi
+                            {hasJson ? "File JSON terdeteksi" : "Paket Shapefile terdeteksi"}
                           </div>
 
                           <div className="text-[9px] text-emerald-600">
@@ -1021,15 +1038,15 @@ const TambahDataSpasial = () => {
 
                         <span
                           className={`text-[9px] font-black ${
-                            hasShp ? "text-emerald-600" : "text-rose-500"
+                            (hasJson || (hasShp && hasDbf)) ? "text-emerald-600" : "text-rose-500"
                           }`}
                         >
-                          {hasShp ? "VALID" : "INCOMPLETE"}
+                          {(hasJson || (hasShp && hasDbf)) ? "VALID" : "INCOMPLETE"}
                         </span>
                       </div>
 
                       <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-                        {validation.map(({ extension, exists }) => (
+                        {(hasJson ? [{ extension: "json", exists: true }] : validation).map(({ extension, exists }) => (
                           <div
                             key={extension}
                             className={`flex items-center gap-2 rounded-lg border px-2.5 py-2 ${
@@ -1059,9 +1076,14 @@ const TambahDataSpasial = () => {
                         ))}
                       </div>
 
-                      {!hasShp && (
+                      {!hasJson && !hasShp && (
                         <div className="mt-3 text-[9px] font-semibold text-rose-500">
-                          ⚠ File .shp wajib tersedia sebelum publikasi.
+                          ⚠ Unggah satu file .json (GeoJSON/API TMAT), atau paket Shapefile .shp + .dbf.
+                        </div>
+                      )}
+                      {hasShp && !hasDbf && !hasJson && (
+                        <div className="mt-3 text-[9px] font-semibold text-rose-500">
+                          ⚠ Paket Shapefile memerlukan file .dbf.
                         </div>
                       )}
                     </div>

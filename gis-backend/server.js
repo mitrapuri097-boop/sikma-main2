@@ -12577,6 +12577,7 @@ const shapefileUpload = multer({
       ".cpg",
       ".sbn",
       ".sbx",
+      ".json",
     ];
     const ext = path.extname(file.originalname).toLowerCase();
     if (allowedExtensions.includes(ext)) {
@@ -12584,7 +12585,7 @@ const shapefileUpload = multer({
     } else {
       cb(
         new Error(
-          "Only shapefile components are allowed (.shp, .shx, .dbf, .prj, etc.)",
+          "Format tidak didukung. Unggah GeoJSON/API JSON (.json) atau komponen Shapefile (.shp, .shx, .dbf, .prj, dll.).",
         ),
         false,
       );
@@ -13112,21 +13113,29 @@ app.post("/api/layers", verifyToken, shapefileUpload.array("files"), async (req,
 
     uploadedFilePaths = files.map((f) => f.path);
 
-    // Cari .shp dan .dbf
+    // Satu file JSON (GeoJSON atau response API TMAT), atau paket Shapefile.
+    const jsonFiles = files.filter((f) =>
+      path.extname(f.originalname).toLowerCase() === ".json",
+    );
     const shpFile = files.find((f) =>
-      f.originalname.toLowerCase().endsWith(".shp"),
+      path.extname(f.originalname).toLowerCase() === ".shp",
     );
     const dbfFile = files.find((f) =>
-      f.originalname.toLowerCase().endsWith(".dbf"),
+      path.extname(f.originalname).toLowerCase() === ".dbf",
     );
+    const isJsonUpload = jsonFiles.length === 1 && files.length === 1;
 
-    console.log("SHP File:", shpFile ? shpFile.originalname : "NOT FOUND");
-    console.log("DBF File:", dbfFile ? dbfFile.originalname : "NOT FOUND");
-
-    if (!shpFile || !dbfFile) {
-      return res
-        .status(400)
-        .json({ error: "Both .shp and .dbf files are required" });
+    if (jsonFiles.length > 0 && !isJsonUpload) {
+      return res.status(400).json({
+        success: false,
+        error: "File JSON harus diunggah sendiri, tidak dicampur dengan komponen Shapefile.",
+      });
+    }
+    if (!isJsonUpload && (!shpFile || !dbfFile)) {
+      return res.status(400).json({
+        success: false,
+        error: "Unggah satu file JSON (GeoJSON/API TMAT), atau paket Shapefile yang minimal berisi .shp dan .dbf.",
+      });
     }
 
     // Sanitize table name
@@ -13171,6 +13180,239 @@ app.post("/api/layers", verifyToken, shapefileUpload.array("files"), async (req,
       );
     }
 
+    const quoteIdentifier = (value) =>
+      '"' + String(value).replace(/"/g, '""') + '"';
+
+    let inserted = 0;
+    let skipped = 0;
+    const errors = [];
+    if (isJsonUpload) {
+      console.log("\n--- JSON IMPORT: GeoJSON / API response ---");
+      const jsonFile = jsonFiles[0];
+      let payload;
+      try {
+        payload = JSON.parse(await fs.promises.readFile(jsonFile.path, "utf8"));
+      } catch (parseError) {
+        throw new Error(`File JSON tidak valid: ${parseError.message}`);
+      }
+
+      // GeoJSON accepts FeatureCollection, Feature, or an array of Features.
+      const isGeoJsonFeature = (value) =>
+        value && typeof value === "object" &&
+        String(value.type || "").toLowerCase() === "feature" &&
+        value.geometry && typeof value.geometry === "object";
+      const isGeoJsonCollection =
+        payload && typeof payload === "object" &&
+        String(payload.type || "").toLowerCase() === "featurecollection" &&
+        Array.isArray(payload.features);
+
+      // TMAT APIs may wrap the payload in several envelope levels. Search
+      // recursively for GeoJSON collections/features or spatial record arrays.
+      const spatialKeys = new Set([
+        "geometry", "geom", "geojson", "longitude", "long", "lon", "lng",
+        "latitude", "lat", "bujur", "lintang", "coordinates", "koordinat",
+        "location", "lokasi", "x", "y",
+      ]);
+      const isSpatialRecord = (value, depth = 0) => {
+        if (!value || typeof value !== "object" || depth > 4) return false;
+        if (isGeoJsonFeature(value)) return true;
+        if (Object.keys(value).some((key) => spatialKeys.has(key.toLowerCase()))) return true;
+        return Object.values(value).some((child) =>
+          child && typeof child === "object" && !Array.isArray(child)
+            ? isSpatialRecord(child, depth + 1)
+            : false,
+        );
+      };
+      const findSpatialPayload = (value, depth = 0) => {
+        if (depth > 10 || value == null) return null;
+        if (value && typeof value === "object" && !Array.isArray(value)) {
+          if (String(value.type || "").toLowerCase() === "featurecollection" && Array.isArray(value.features)) {
+            return { records: value.features, geoJson: true };
+          }
+          if (isGeoJsonFeature(value)) return { records: [value], geoJson: true };
+        }
+        if (Array.isArray(value)) {
+          if (value.length && value.every((item) => isSpatialRecord(item))) {
+            const featureArray = value.every((item) => isGeoJsonFeature(item));
+            return { records: value, geoJson: featureArray };
+          }
+          for (const item of value) {
+            const nested = findSpatialPayload(item, depth + 1);
+            if (nested) return nested;
+          }
+          return null;
+        }
+        if (typeof value === "object") {
+          const preferredKeys = ["features", "data", "result", "results", "records", "items", "rows", "content", "response", "payload"];
+          const orderedKeys = [
+            ...preferredKeys.filter((key) => Object.prototype.hasOwnProperty.call(value, key)),
+            ...Object.keys(value).filter((key) => !preferredKeys.includes(key)),
+          ];
+          for (const key of orderedKeys) {
+            const nested = findSpatialPayload(value[key], depth + 1);
+            if (nested) return nested;
+          }
+          if (isSpatialRecord(value)) return { records: [value], geoJson: false };
+        }
+        return null;
+      };
+
+      const detectedPayload = findSpatialPayload(payload);
+      const apiRecords = detectedPayload?.records || null;
+      const isGeoJsonInput = detectedPayload?.geoJson === true;
+      if (!Array.isArray(apiRecords) || apiRecords.length === 0) {
+        throw new Error("Struktur JSON belum dikenali sebagai data spasial. Pastikan berisi GeoJSON FeatureCollection/Feature atau record API TMAT dengan geometri/koordinat. Kirim contoh response JSON untuk pemetaan field jika format API berbeda.");
+      }
+      if (apiRecords.length > 250000) {
+        throw new Error("Jumlah record JSON melebihi batas aman 250.000 fitur per proses.");
+      }
+
+      const normalizeKey = (key) =>
+        String(key).normalize("NFKD").replace(/[\u0300-\u036f]/g, "")
+          .toLowerCase().replace(/[^a-z0-9_]/g, "_").replace(/_+/g, "_")
+          .replace(/^_+|_+$/g, "").slice(0, 55) || "atribut";
+
+      const coordinateKeys = {
+        longitude: ["longitude", "long", "lon", "lng", "bujur", "x"],
+        latitude: ["latitude", "lat", "lintang", "y"],
+      };
+      const readCoordinate = (record, keys) => {
+        for (const source of [record, record?.location, record?.lokasi, record?.coordinates, record?.koordinat]) {
+          if (Array.isArray(source) && source.length >= 2 && keys === coordinateKeys.longitude) {
+            const n = Number(source[0]); if (Number.isFinite(n)) return n;
+          }
+          if (Array.isArray(source) && source.length >= 2 && keys === coordinateKeys.latitude) {
+            const n = Number(source[1]); if (Number.isFinite(n)) return n;
+          }
+          if (source && typeof source === "object" && !Array.isArray(source)) {
+            for (const key of keys) {
+              const match = Object.keys(source).find((candidate) => candidate.toLowerCase() === key);
+              if (match != null && source[match] !== "" && source[match] != null) {
+                const n = Number(source[match]); if (Number.isFinite(n)) return n;
+              }
+            }
+          }
+        }
+        return null;
+      };
+
+      const normalizedRecords = [];
+      for (let index = 0; index < apiRecords.length; index++) {
+        const record = apiRecords[index];
+        if (!record || typeof record !== "object" || Array.isArray(record)) {
+          skipped++;
+          continue;
+        }
+        const properties = String(record.type || "").toLowerCase() === "feature" ? (record.properties || {}) : (record.properties || record);
+        const geometryCandidate =
+          record.geometry ||
+          record.geom ||
+          record.geojson ||
+          properties.geometry ||
+          properties.geom ||
+          null;
+        let geometry = null;
+        if (geometryCandidate && typeof geometryCandidate === "object" && geometryCandidate.type && geometryCandidate.coordinates) {
+          geometry = geometryCandidate;
+        } else if (typeof geometryCandidate === "string") {
+          try {
+            const parsedGeometry = JSON.parse(geometryCandidate);
+            if (parsedGeometry?.type && parsedGeometry?.coordinates) geometry = parsedGeometry;
+          } catch {}
+        }
+
+        if (!geometry) {
+          const longitude = readCoordinate(record, coordinateKeys.longitude);
+          const latitude = readCoordinate(record, coordinateKeys.latitude);
+          if (longitude != null && latitude != null &&
+              longitude >= -180 && longitude <= 180 &&
+              latitude >= -90 && latitude <= 90) {
+            geometry = { type: "Point", coordinates: [longitude, latitude] };
+          }
+        }
+
+        if (!geometry) {
+          skipped++;
+          if (errors.length < 5) {
+            errors.push({
+              feature: index + 1,
+              error: "Geometri tidak ditemukan (butuh geometry GeoJSON atau pasangan longitude/latitude, lon/lat, lng/lat, bujur/lintang, x/y).",
+              sampleData: Object.keys(properties).slice(0, 6),
+            });
+          }
+          continue;
+        }
+
+        const flatProperties = {};
+        for (const [key, value] of Object.entries(properties || {})) {
+          if (["geometry", "geom", "geojson"].includes(key.toLowerCase())) continue;
+          const safeKey = normalizeKey(key);
+          flatProperties[safeKey] =
+            value == null ? null :
+            typeof value === "object" ? JSON.stringify(value) :
+            value;
+        }
+        normalizedRecords.push({ properties: flatProperties, geometry });
+      }
+
+      if (normalizedRecords.length === 0) {
+        const detail = errors[0]?.error || "Tidak ada fitur dengan geometri yang dapat dipetakan.";
+        throw new Error(`Tidak ada geometri yang bisa diimpor. ${detail} Periksa nama kolom koordinat pada response TMAT.`);
+      }
+
+      // Build a stable schema from all imported records (API JSON can have sparse keys).
+      const allKeys = [...new Set(normalizedRecords.flatMap((item) => Object.keys(item.properties)))];
+      const sample = normalizedRecords.slice(0, 100);
+      const columnDefs = allKeys.map((key) => {
+        const values = sample.map((item) => item.properties[key]).filter((v) => v != null && v !== "");
+        let type = "TEXT";
+        if (values.length && values.every((v) => typeof v === "number" || (typeof v === "string" && v.trim() !== "" && Number.isFinite(Number(v))))) {
+          type = values.every((v) => Number.isInteger(Number(v))) ? "BIGINT" : "DOUBLE PRECISION";
+        } else if (values.length && values.every((v) => typeof v === "boolean")) {
+          type = "BOOLEAN";
+        } else if (values.length && values.every((v) => v instanceof Date)) {
+          type = "TIMESTAMPTZ";
+        } else if (values.length) {
+          type = Math.max(...values.map((v) => String(v).length)) > 255 ? "TEXT" : "VARCHAR(255)";
+        }
+        return `${quoteIdentifier(key)} ${type}`;
+      });
+      columnDefs.push("geom_valid geometry(Geometry, 4326)");
+
+      await client.query(`
+        CREATE TABLE ${quoteIdentifier(sanitizedTableName)} (
+          gid SERIAL PRIMARY KEY,
+          ${columnDefs.join(",\n          ")}
+        )
+      `);
+      tableCreated = true;
+      await client.query(`
+        CREATE INDEX ${quoteIdentifier(`${sanitizedTableName}_geom_valid_idx`)}
+        ON ${quoteIdentifier(sanitizedTableName)} USING GIST (geom_valid)
+      `);
+
+      const insertColumns = allKeys.map((key) => quoteIdentifier(key));
+      for (let index = 0; index < normalizedRecords.length; index++) {
+        const item = normalizedRecords[index];
+        const values = allKeys.map((key) => item.properties[key] ?? null);
+        const placeholders = values.map((_, i) => `$${i + 1}`);
+        values.push(JSON.stringify(item.geometry));
+        placeholders.push(`ST_MakeValid(ST_SetSRID(ST_GeomFromGeoJSON($${values.length}::json), 4326))`);
+        await client.query(
+          `INSERT INTO ${quoteIdentifier(sanitizedTableName)} (${[...insertColumns, quoteIdentifier("geom_valid")].join(", ")}) VALUES (${placeholders.join(", ")})`,
+          values,
+        );
+        inserted++;
+        if (inserted % 500 === 0 || inserted === normalizedRecords.length) {
+          const progress = Math.min(95, Math.round((inserted / normalizedRecords.length) * 95));
+          sendProgress(sanitizedTableName, progress, `${inserted.toLocaleString()} / ${normalizedRecords.length.toLocaleString()} fitur JSON diimpor`);
+          await new Promise((resolve) => setImmediate(resolve));
+        }
+      }
+
+      console.log(`[JSON IMPORT] inserted=${inserted}, skipped=${skipped}, format=${isGeoJsonInput ? "GeoJSON" : "API response"}`);
+      sendProgress(sanitizedTableName, 100, `Completed: ${inserted.toLocaleString()} JSON features inserted`, true);
+    } else {
     // ============================================================
     // STEP 1: Analyze shapefile structure
     // ============================================================
@@ -13201,9 +13443,6 @@ app.post("/api/layers", verifyToken, shapefileUpload.array("files"), async (req,
     // STEP 2: Create table
     // ============================================================
     console.log("\n--- STEP 2: Creating Table ---");
-
-    const quoteIdentifier = (value) =>
-      '"' + String(value).replace(/"/g, '""') + '"';
 
     const columnDefs = [];
 
@@ -13277,10 +13516,6 @@ app.post("/api/layers", verifyToken, shapefileUpload.array("files"), async (req,
     console.log("Method: ONE-BY-ONE with SAVEPOINT per insert");
 
     const COMMIT_INTERVAL = 50000;
-    let inserted = 0;
-    let skipped = 0;
-    const errors = [];
-
     const source = await shapefile.open(shpFile.path, dbfFile.path);
     let result = await source.read();
 
@@ -13429,6 +13664,9 @@ app.post("/api/layers", verifyToken, shapefileUpload.array("files"), async (req,
     if (inserted === 0) {
       throw new Error("No features inserted");
     }
+
+
+    };
 
     // ============================================================
     // STEP 4: Save metadata
@@ -15136,6 +15374,11 @@ app.get("/api/layers/:tableName/geojson", async (req, res) => {
     const isExactAdminRiskPolygon =
       exactRiskPolygonTables.has(tableName) && adminFilterRequested;
 
+    // Seluruh polygon risiko pada wilayah administrasi harus ditampilkan.
+    // Jangan potong jumlah feature berdasarkan FEATURE_LIMIT; batas wilayah
+    // tetap dihitung dengan ST_Intersection dan geometri presisi dipertahankan.
+    const isUnlimitedAdminRiskPolygon = isExactAdminRiskPolygon;
+
     const outputGeometrySql =
       isExactRawanKarhutlaAdmin || isExactAdminRiskPolygon
         ? geometrySql
@@ -15148,7 +15391,11 @@ app.get("/api/layers/:tableName/geojson", async (req, res) => {
           )`
         : propertiesSql;
     const isUnlimitedLahanGambut = ["lahan_gambut", "lahan_gambut_2"].includes(tableName);
-    const isUnlimitedQuery = isUnlimitedKawasanHutan || isUnlimitedAdminRawanKarhutla || isUnlimitedLahanGambut;
+    const isUnlimitedQuery =
+      isUnlimitedKawasanHutan ||
+      isUnlimitedAdminRawanKarhutla ||
+      isUnlimitedAdminRiskPolygon ||
+      isUnlimitedLahanGambut;
     const query = `
       SELECT
         ST_AsGeoJSON(
@@ -15209,7 +15456,7 @@ app.get("/api/layers/:tableName/geojson", async (req, res) => {
     return res.json({
       type: "FeatureCollection",
       features,
-      featureLimit: isUnlimitedKawasanHutan ? null : FEATURE_LIMIT,
+      featureLimit: isUnlimitedQuery ? null : FEATURE_LIMIT,
       zoom,
       hasMore,
       nextOffset: hasMore ? offset + FEATURE_LIMIT : null,
