@@ -75,6 +75,26 @@ const getSmitiToken = (): string | null => {
   );
 };
 
+/** Bounding box [minLng, minLat, maxLng, maxLat] dari Feature/Geometry GeoJSON. */
+const geometryBbox = (input: any): [number, number, number, number] | null => {
+  const geometry = input?.type === "Feature" ? input.geometry : input;
+  if (!geometry?.coordinates) return null;
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  const walk = (coords: any) => {
+    if (typeof coords?.[0] === "number") {
+      const [x, y] = coords;
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+      return;
+    }
+    if (Array.isArray(coords)) coords.forEach(walk);
+  };
+  walk(geometry.coordinates);
+  return Number.isFinite(minX) ? [minX, minY, maxX, maxY] : null;
+};
+
 const smitiFetch = async (
   input: RequestInfo | URL,
   init: RequestInit = {},
@@ -259,6 +279,19 @@ type AiRecommendation = {
   ai_used?: boolean;
   no_mapped_risk?: boolean;
   priority_locations?: PriorityLocation[];
+  analysis_unit?: "das" | "administrasi";
+  das_context?: {
+    nama_das?: string;
+    kode_das?: string | null;
+    luas_ha?: number;
+    jumlah_provinsi?: number;
+    provinsi?: string[];
+    jumlah_kab_kota?: number;
+    jumlah_kecamatan?: number;
+    lintas_kabupaten?: boolean;
+    kab_kota?: Array<{ provinsi?: string; kab_kota?: string; persen_das?: number | null }>;
+    catatan?: string;
+  } | null;
   diagnosis?: string;
   risk_level?: string;
   primary_drivers?: string[];
@@ -687,19 +720,58 @@ export default function AIRecommendationEnterprise() {
     [incidents],
   );
 
-  const selectedAreaIncidents = useMemo(() => {
-    if (!selectedAreaBoundary?.feature) return [];
-    return candidates.filter((candidate) => {
+  // Wilayah analisis aktif: batas administrasi terpilih, atau batas DAS
+  // (mode DAS). Batas DAS di browser hanya untuk tampilan & filter titik;
+  // analisis AI memakai batas DAS yang diambil server dari das_adm.
+  const dasAnalysisActive = locationMode === "das" && Boolean(selectedDas);
+  const dasName = String(
+    selectedDas?.nama_das || selectedDas?.das_name || selectedDas?.label || selectedDas?.name || "",
+  )
+    .trim()
+    .replace(/^DAS\s+/i, "");
+  const dasLabel = dasName ? `DAS ${dasName}` : "";
+  const activeAreaLabel =
+    selectedAreaBoundary?.label || (dasAnalysisActive ? dasLabel : "");
+
+  const analysisFeature = useMemo(() => {
+    if (selectedAreaBoundary?.feature) return selectedAreaBoundary.feature as any;
+    if (locationMode !== "das" || !selectedDas) return null;
+    const geometry =
+      selectedDas.geom ||
+      selectedDas.geometry ||
+      selectedDas.geojson?.geometry ||
+      (selectedDas.geojson?.type ? selectedDas.geojson : null);
+    if (!geometry?.type) return null;
+    return geometry.type === "Feature"
+      ? geometry
+      : { type: "Feature", geometry, properties: {} };
+  }, [selectedAreaBoundary, locationMode, selectedDas]);
+
+  const analysisBbox = useMemo(() => geometryBbox(analysisFeature), [analysisFeature]);
+
+  const insideAnalysisArea = useCallback(
+    (candidate: Candidate) => {
+      if (!analysisFeature) return false;
+      // Prefilter bbox: batas DAS bisa ribuan vertex, cek poligon hanya bila perlu.
+      if (analysisBbox) {
+        const [minX, minY, maxX, maxY] = analysisBbox;
+        if (candidate.lng < minX || candidate.lng > maxX || candidate.lat < minY || candidate.lat > maxY) {
+          return false;
+        }
+      }
       try {
-        return booleanPointInPolygon(
-          point([candidate.lng, candidate.lat]),
-          selectedAreaBoundary.feature as any,
-        );
+        return booleanPointInPolygon(point([candidate.lng, candidate.lat]), analysisFeature);
       } catch {
         return false;
       }
-    });
-  }, [candidates, selectedAreaBoundary]);
+    },
+    [analysisFeature, analysisBbox],
+  );
+
+  const selectedAreaIncidents = useMemo(() => {
+    if (!analysisFeature) return [];
+    return candidates.filter(insideAnalysisArea);
+  }, [candidates, analysisFeature, insideAnalysisArea]);
 
   const filteredCandidates = useMemo(
     () =>
@@ -713,19 +785,9 @@ export default function AIRecommendationEnterprise() {
   );
 
   const selectedAreaFilteredCandidates = useMemo(() => {
-    if (!selectedAreaBoundary?.feature) return [];
-
-    return filteredCandidates.filter((candidate) => {
-      try {
-        return booleanPointInPolygon(
-          point([candidate.lng, candidate.lat]),
-          selectedAreaBoundary.feature as any,
-        );
-      } catch {
-        return false;
-      }
-    });
-  }, [filteredCandidates, selectedAreaBoundary]);
+    if (!analysisFeature) return [];
+    return filteredCandidates.filter(insideAnalysisArea);
+  }, [filteredCandidates, analysisFeature, insideAnalysisArea]);
 
   const selected =
     candidates.find((item) => String(item.id) === String(selectedId)) || null;
@@ -1042,7 +1104,7 @@ export default function AIRecommendationEnterprise() {
     async (candidate: Candidate | null, hazardOverride?: string) => {
       // Tanpa kandidat (wilayah tanpa titik kejadian) analisis tetap jalan
       // untuk wilayah terpilih; hazard dari chip filter atau "auto".
-      if (!candidate && !selectedAreaBoundary?.feature) {
+      if (!candidate && !selectedAreaBoundary?.feature && !dasAnalysisActive) {
         setAiResult(null);
         return;
       }
@@ -1054,13 +1116,18 @@ export default function AIRecommendationEnterprise() {
         let areaForAi: {
           label: string;
           level?: string;
-          geom: any;
-          source: "selected_area" | "incident_administration";
+          geom?: any;
+          das_name?: string;
+          source: "selected_area" | "incident_administration" | "das";
         } | null = null;
 
         const selectedGeometry = selectedAreaBoundary?.feature?.geometry;
 
-        if (
+        if (dasAnalysisActive && dasName) {
+          // Mode DAS: kirim nama saja; server mengambil & menyederhanakan
+          // batas DAS dari das_adm (geometri DAS besar bisa > 3 MB).
+          areaForAi = { label: dasLabel, level: "das", das_name: dasName, source: "das" };
+        } else if (
           selectedGeometry &&
           ["Polygon", "MultiPolygon"].includes(selectedGeometry.type)
         ) {
@@ -1071,7 +1138,7 @@ export default function AIRecommendationEnterprise() {
             source: "selected_area",
           };
         } else if (!candidate) {
-          throw new Error("Pilih wilayah (provinsi sampai kecamatan) terlebih dahulu.");
+          throw new Error("Pilih wilayah administrasi atau DAS terlebih dahulu.");
         } else {
           const boundaryResponse = await smitiFetch(
             `${API_URL}/api/spatial/area-boundary`,
@@ -1120,12 +1187,12 @@ export default function AIRecommendationEnterprise() {
             body: JSON.stringify({
               context: {
                 selected_region: areaForAi.label,
-                area: {
-                  label: areaForAi.label,
-                  level: areaForAi.level,
-                  geom: areaForAi.geom,
-                },
+                area:
+                  areaForAi.source === "das"
+                    ? { label: areaForAi.label, level: "das", das_name: areaForAi.das_name }
+                    : { label: areaForAi.label, level: areaForAi.level, geom: areaForAi.geom },
                 area_source: areaForAi.source,
+                location_mode: locationMode,
                 hazard: candidate
                   ? candidate.hazard.toLowerCase()
                   : hazardOverride || "auto",
@@ -1174,7 +1241,17 @@ export default function AIRecommendationEnterprise() {
         setAiLoading(false);
       }
     },
-    [selectedDas, bnpbFlood, floodEvidence, selectedAreaBoundary, activeSpatialLayers],
+    [
+      selectedDas,
+      bnpbFlood,
+      floodEvidence,
+      selectedAreaBoundary,
+      activeSpatialLayers,
+      dasAnalysisActive,
+      dasName,
+      dasLabel,
+      locationMode,
+    ],
   );
 
   useEffect(() => {
@@ -1633,7 +1710,7 @@ export default function AIRecommendationEnterprise() {
 
     // First view is intentionally clean: hazards appear only after a
     // province / kabupaten / kecamatan is selected.
-    if (!selectedAreaBoundary) return;
+    if (!analysisFeature) return;
 
     groupCandidatesByBoundary.forEach((group) => {
       const first = group.candidates[0];
@@ -1708,7 +1785,7 @@ export default function AIRecommendationEnterprise() {
 
       marker.addTo(layer);
     });
-  }, [groupCandidatesByBoundary, selectedId, selectedAreaBoundary]);
+  }, [groupCandidatesByBoundary, selectedId, analysisFeature]);
 
   useEffect(() => {
     const map = mapInstanceRef.current;
@@ -1716,7 +1793,7 @@ export default function AIRecommendationEnterprise() {
     if (!map || !layer) return;
 
     layer.clearLayers();
-    if (!selectedAreaBoundary || !recommendationLayerVisible) return;
+    if (!analysisFeature || !recommendationLayerVisible) return;
 
     spatialRecommendations.forEach((item, index) => {
       const hazard = item.dominantHazard;
@@ -1766,7 +1843,7 @@ export default function AIRecommendationEnterprise() {
   }, [
     spatialRecommendations,
     recommendationLayerVisible,
-    selectedAreaBoundary,
+    analysisFeature,
   ]);
 
   useEffect(() => {
@@ -2312,7 +2389,7 @@ export default function AIRecommendationEnterprise() {
   };
 
   const exportGeoJson = () => {
-    const exportSource = selectedAreaBoundary?.feature
+    const exportSource = analysisFeature
       ? visibleLocations
       : filteredCandidates;
     const priorityFeatures = (aiResult?.priority_locations || []).map((loc) => ({
@@ -2408,9 +2485,11 @@ export default function AIRecommendationEnterprise() {
       topSpatial?.representative || selectedAreaFilteredCandidates[0] || null;
     setDrawerOpen(true);
     if (!candidate) {
-      if (!selectedAreaBoundary?.feature) {
+      if (!selectedAreaBoundary?.feature && !dasAnalysisActive) {
         setAiError(
-          "Pilih wilayah (provinsi sampai kecamatan) terlebih dahulu untuk menjalankan analisis AI.",
+          locationMode === "das"
+            ? "Cari dan pilih DAS terlebih dahulu untuk menjalankan analisis AI."
+            : "Pilih wilayah (provinsi sampai kecamatan) atau DAS terlebih dahulu untuk menjalankan analisis AI.",
         );
         return;
       }
@@ -2512,14 +2591,18 @@ export default function AIRecommendationEnterprise() {
               </span>
               <div>
                 <small>
-                  {selectedAreaBoundary ? "TITIK KEJADIAN DI WILAYAH" : "LOKASI DIANALISIS"}
+                  {analysisFeature
+                    ? dasAnalysisActive && !selectedAreaBoundary
+                      ? "TITIK KEJADIAN DI DAS"
+                      : "TITIK KEJADIAN DI WILAYAH"
+                    : "LOKASI DIANALISIS"}
                 </small>
                 <strong>
-                  {selectedAreaBoundary
+                  {analysisFeature
                     ? selectedAreaFilteredCandidates.length
                     : candidates.length}
                 </strong>
-                <em>{selectedAreaBoundary?.label || "Seluruh data SIMITI"}</em>
+                <em>{activeAreaLabel || "Seluruh data SIMITI"}</em>
               </div>
             </div>
             <div className="ai-kpi-card">
@@ -3565,6 +3648,27 @@ export default function AIRecommendationEnterprise() {
                       </small>
                     </div>
                   )}
+                  {aiResult?.das_context && (
+                    <div className="enterprise-reason ai-das-context">
+                      <strong>Konteks DAS {aiResult.das_context.nama_das}</strong>
+                      <p>
+                        {aiResult.das_context.luas_ha != null &&
+                          `Luas ±${Math.round(aiResult.das_context.luas_ha).toLocaleString("id-ID")} ha. `}
+                        {aiResult.das_context.jumlah_kab_kota != null &&
+                          `Melintasi ${aiResult.das_context.jumlah_kab_kota} kabupaten/kota` +
+                            (aiResult.das_context.jumlah_provinsi
+                              ? ` di ${aiResult.das_context.jumlah_provinsi} provinsi`
+                              : "") +
+                            ". "}
+                        {(aiResult.das_context.kab_kota || []).length > 0 &&
+                          `Porsi terluas: ${(aiResult.das_context.kab_kota || [])
+                            .slice(0, 3)
+                            .map((k) => `${k.kab_kota}${k.persen_das != null ? ` (${k.persen_das}%)` : ""}`)
+                            .join(", ")}.`}
+                      </p>
+                      {aiResult.das_context.catatan && <small>{aiResult.das_context.catatan}</small>}
+                    </div>
+                  )}
                   <div className="enterprise-reason">
                     <strong>Alasan Rekomendasi</strong>
                     <p>
@@ -3632,7 +3736,7 @@ export default function AIRecommendationEnterprise() {
                 {JSON.stringify(
                   aiResult || {
                     status: "waiting",
-                    wilayah: selectedAreaBoundary?.label || null,
+                    wilayah: activeAreaLabel || null,
                     kandidat: visibleLocations.length,
                   },
                   null,

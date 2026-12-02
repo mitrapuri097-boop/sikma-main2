@@ -562,3 +562,130 @@ test("map_layers: lapisan poligon yang melebihi batas ukuran dibuang dan dicatat
   assert.equal(layers.risk_zones, null);
   assert.deepEqual(layers.omitted, ["risk_zones"]);
 });
+
+// ------------------------------------------------------------------
+// Analisis per DAS
+// ------------------------------------------------------------------
+test("dasRequest: mengenali mode DAS dan membuang awalan 'DAS'", () => {
+  const { _internal } = require("../aiMitigationRecommendation");
+  assert.equal(_internal.dasRequest({ area: { level: "das", das_name: "DAS Ciliwung" } }), "Ciliwung");
+  assert.equal(_internal.dasRequest({ area_source: "das", das: "Citarum" }), "Citarum");
+  assert.equal(_internal.dasRequest({ location_mode: "das", area: { label: "DAS Kapuas" } }), "Kapuas");
+  // mode administrasi: nama DAS di context hanya informasi, bukan unit analisis
+  assert.equal(_internal.dasRequest({ das: "Ciliwung", area: { level: "kabupaten" } }), null);
+  assert.equal(_internal.dasRequest({}), null);
+});
+
+test("dasAnalysisTolerance: makin luas DAS makin kasar penyederhanaannya", () => {
+  const { _internal } = require("../aiMitigationRecommendation");
+  const t = (km2) => _internal.dasAnalysisTolerance(km2 * 1e6);
+  assert.ok(t(500) < t(2000));
+  assert.ok(t(2000) < t(8000));
+  assert.ok(t(8000) < t(90000));
+  assert.ok(t(90000) <= 0.002);
+});
+
+test("queryWithTimeout: batas waktu minimum per request lewat queryScope", async () => {
+  const { _internal } = require("../aiMitigationRecommendation");
+  const seen = [];
+  const client = {
+    async query(sql) { if (/SET LOCAL statement_timeout/.test(sql)) seen.push(Number(sql.match(/= (\d+)/)[1])); return { rows: [] }; },
+    release() {},
+  };
+  const pool = { connect: async () => client };
+  await _internal.queryWithTimeout(pool, "SELECT 1", [], 5000);
+  await _internal.queryScope.run({ minTimeoutMs: 40000 }, () => _internal.queryWithTimeout(pool, "SELECT 1", [], 5000));
+  await _internal.queryScope.run({ minTimeoutMs: 40000 }, () => _internal.queryWithTimeout(pool, "SELECT 1", [], 60000));
+  assert.deepEqual(seen, [5000, 40000, 60000]);
+});
+
+const DAS_GEOM = { type: "MultiPolygon", coordinates: [[[[106.7, -6.7], [106.9, -6.7], [106.9, -6.3], [106.7, -6.3], [106.7, -6.7]]]] };
+
+function dasScenarioPool(opts = {}, { found = true } = {}) {
+  const inner = scenarioPool(opts);
+  const timeouts = [];
+  const sqls = [];
+  const client = {
+    async query(sql, params) {
+      const m = sql.match(/SET LOCAL statement_timeout = (\d+)/);
+      if (m) timeouts.push(Number(m[1]));
+      if (/FROM das_adm d/.test(sql)) {
+        sqls.push(sql);
+        if (!found) return { rows: [{ nama_das: null, kode_das: null, luas_m2: null }] };
+        if (/ST_AsGeoJSON/.test(sql)) return { rows: [{ gj: JSON.stringify(DAS_GEOM) }] };
+        if (/GROUP BY 1, 2/.test(sql)) {
+          return { rows: [
+            { provinsi: "Jawa Barat", kab_kota: "Bogor", jumlah_kecamatan: 6, luas_m2: 2.5e8 },
+            { provinsi: "DKI Jakarta", kab_kota: "Jakarta Selatan", jumlah_kecamatan: 5, luas_m2: 0.8e8 },
+            { provinsi: "Jawa Barat", kab_kota: "Depok", jumlah_kecamatan: 4, luas_m2: 0.6e8 },
+          ] };
+        }
+        return { rows: [{ nama_das: "Ciliwung", kode_das: "0301", luas_m2: 3.9e8 }] };
+      }
+      const conn = await inner.connect();
+      return conn.query(sql, params);
+    },
+    release() {},
+  };
+  return { timeouts, sqls, query: client.query, connect: async () => client };
+}
+
+const dasReq = (hazard, das = "DAS Ciliwung") => ({
+  headers: { authorization: "Bearer good" },
+  body: { context: { hazard, area_source: "das", area: { label: das, level: "das", das_name: das } } },
+});
+
+test("router DAS: nama DAS tidak ada → 404 DAS_NOT_FOUND", { skip: !isStub }, async () => {
+  process.env.AI_RATE_LIMIT_PER_HOUR = "0";
+  const { createAiMitigationRecommendationRouter } = require("../aiMitigationRecommendation");
+  const router = createAiMitigationRecommendationRouter(dasScenarioPool({}, { found: false }));
+  const res = await invoke(router, "POST", "/mitigation-recommendation", dasReq("banjir", "DAS Entahlah"));
+  assert.equal(res.statusCode, 404);
+  assert.equal(res.body.code, "DAS_NOT_FOUND");
+});
+
+test("router DAS: batas diambil di server, das_context ikut di respons & prompt", { skip: !isStub }, async () => {
+  process.env.OPENAI_API_KEY = "sk-test";
+  process.env.OPENAI_MODEL = "m-das";
+  process.env.AI_RATE_LIMIT_PER_HOUR = "0";
+  OpenAI.calls.length = 0;
+  OpenAI.handler = async () => ({ output_text: JSON.stringify({
+    diagnosis: "d", risk_level: "tinggi", primary_drivers: [], recommendations: [], adaptation_measures: [],
+    data_gaps: [], confidence: 60, verification_needed: false, verification_reason: "",
+  }) });
+  const pool = dasScenarioPool({ risk: { banjir: [{ kelas: "Tinggi", jumlah_fitur: 4, luas_interseksi_m2: 9e7 }] } });
+  const { createAiMitigationRecommendationRouter } = require("../aiMitigationRecommendation");
+  const router = createAiMitigationRecommendationRouter(pool);
+  const res = await invoke(router, "POST", "/mitigation-recommendation", dasReq("banjir"));
+  assert.equal(res.statusCode, 200, JSON.stringify(res.body).slice(0, 300));
+  assert.equal(res.body.area, "DAS Ciliwung");
+  assert.equal(res.body.analysis_unit, "das");
+  const das = res.body.das_context;
+  assert.equal(das.nama_das, "Ciliwung");
+  assert.equal(das.jumlah_kab_kota, 3);
+  assert.equal(das.jumlah_provinsi, 2);
+  assert.equal(das.lintas_kabupaten, true);
+  assert.equal(das.kab_kota[0].kab_kota, "Bogor");
+  assert.match(das.catatan, /hulu/);
+  // semua query di request DAS mendapat batas waktu wilayah besar
+  assert.ok(pool.timeouts.length > 0);
+  assert.ok(Math.min(...pool.timeouts) >= 40000, String(pool.timeouts));
+  // prompt membawa konteks DAS ringkas tanpa geometri
+  const sent = JSON.parse(OpenAI.calls[0].input[1].content[0].text);
+  assert.equal(sent.analysis_unit, "das");
+  assert.equal(sent.spatial_evidence.das_context.nama_das, "Ciliwung");
+  assert.ok(sent.spatial_evidence.das_context.kab_kota_terluas.length <= 8);
+  assert.ok(!JSON.stringify(sent).includes("coordinates"));
+});
+
+test("router DAS: tanpa OPENAI_API_KEY tetap mengirim das_context", { skip: !isStub }, async () => {
+  delete process.env.OPENAI_API_KEY;
+  process.env.AI_RATE_LIMIT_PER_HOUR = "0";
+  const { createAiMitigationRecommendationRouter } = require("../aiMitigationRecommendation");
+  const pool = dasScenarioPool({ risk: { banjir: [{ kelas: "Sedang", jumlah_fitur: 2, luas_interseksi_m2: 1e7 }] } });
+  const router = createAiMitigationRecommendationRouter(pool);
+  const res = await invoke(router, "POST", "/mitigation-recommendation", dasReq("banjir"));
+  assert.equal(res.statusCode, 503);
+  assert.equal(res.body.das_context.nama_das, "Ciliwung");
+  assert.equal(res.body.spatial_evidence.das_context.nama_das, "Ciliwung");
+});

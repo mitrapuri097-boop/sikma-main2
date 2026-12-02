@@ -648,3 +648,15 @@
 /* Toolbar peta diwarisi pointer-events:none dari CSS dasar -> tombol tidak bisa diklik. */
 .simiti-ai-module .ai-map-toolbar,
 .simiti-ai-module .ai-map-toolbar * { pointer-events: auto !important; }
+
+/* Konteks DAS pada hasil analisis AI (mode DAS) */
+.enterprise-reason.ai-das-context {
+  border-left: 3px solid #2563eb;
+  background: #eff6ff;
+}
+.enterprise-reason.ai-das-context small {
+  display: block;
+  margin-top: 6px;
+  color: #64748b;
+  font-size: 11px;
+}
