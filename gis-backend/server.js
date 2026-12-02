@@ -594,10 +594,7 @@ app.get("/api/laporan-pengguna", (req, res, next) => {
             '-'
           ) AS organization,
 
-          COALESCE(
-            mu.name,
-            '-'
-          ) AS unit,
+          '-'::text AS unit,
 
           COALESCE(
             mr.name,
@@ -642,8 +639,6 @@ app.get("/api/laporan-pengguna", (req, res, next) => {
         LEFT JOIN member_organizations o
           ON o.id = u.organization_id
 
-        LEFT JOIN master_units mu
-          ON mu.id = u.unit_id
 
         LEFT JOIN master_role mr
           ON mr.id = u.role_id
@@ -664,33 +659,31 @@ app.get("/api/laporan-pengguna", (req, res, next) => {
         SELECT
 
           (
-            SELECT COUNT(*)
+            SELECT COUNT(*)::int
             FROM users
             WHERE created_at >= $1::timestamp
               AND created_at < $2::timestamp
-          )::int AS new_users,
+          ) AS new_users,
 
           (
-            SELECT COUNT(*)
-            FROM user_login_logs
-            WHERE login_time >= $1::timestamptz
-              AND login_time < $2::timestamptz
-              AND success = TRUE
-          )::int AS successful_logins,
+            SELECT COUNT(*)::int
+            FROM system_access_log
+            WHERE created_at >= $1::timestamp
+              AND created_at < $2::timestamp
+              AND access_type = 'LOGIN'
+              AND action = 'LOGIN'
+          ) AS successful_logins,
+
+          0::int AS total_downloads,
 
           (
-            SELECT COUNT(*)
-            FROM user_download_logs
-            WHERE download_time >= $1::timestamptz
-              AND download_time < $2::timestamptz
-          )::int AS total_downloads,
-
-          (
-            SELECT COUNT(*)
-            FROM user_activity_logs
-            WHERE activity_time >= $1::timestamptz
-              AND activity_time < $2::timestamptz
-          )::int AS total_user_activities
+            SELECT COUNT(*)::int
+            FROM system_access_log
+            WHERE created_at >= $1::timestamp
+              AND created_at < $2::timestamp
+              AND access_type = 'LOGIN'
+              AND action = 'PAGE_VIEW'
+          ) AS total_user_activities
 
       `, [start, end]),
 
@@ -1113,7 +1106,7 @@ app.get("/api/laporan-pengguna", (req, res, next) => {
           "member_organizations",
 
         units:
-          "master_units",
+          "Belum tersedia (master_units belum dibuat)",
 
         roles:
           "master_role",
@@ -1122,13 +1115,13 @@ app.get("/api/laporan-pengguna", (req, res, next) => {
           "system_access_log",
 
         activityLogs:
-          "user_activity_logs",
+          "system_access_log",
 
         loginLogs:
-          "user_login_logs",
+          "system_access_log",
 
         downloadLogs:
-          "user_download_logs",
+          "Belum tersedia (belum ada pencatatan unduhan)",
 
         layerAuthorizations:
           "user_layer_authorizations",
@@ -13362,12 +13355,21 @@ app.post("/api/layers", verifyToken, shapefileUpload.array("files"), async (req,
 
       // Build a stable schema from all imported records (API JSON can have sparse keys).
       const allKeys = [...new Set(normalizedRecords.flatMap((item) => Object.keys(item.properties)))];
-      const sample = normalizedRecords.slice(0, 100);
+      const sample = normalizedRecords; // Periksa seluruh record untuk deteksi tipe
       const columnDefs = allKeys.map((key) => {
         const values = sample.map((item) => item.properties[key]).filter((v) => v != null && v !== "");
         let type = "TEXT";
         if (values.length && values.every((v) => typeof v === "number" || (typeof v === "string" && v.trim() !== "" && Number.isFinite(Number(v))))) {
-          type = values.every((v) => Number.isInteger(Number(v))) ? "BIGINT" : "DOUBLE PRECISION";
+          // String dengan notasi desimal seperti "280.000000"
+          // harus menggunakan DOUBLE PRECISION, walaupun nilai matematisnya bulat.
+          const hasDecimalNotation = values.some(
+            (v) => typeof v === "string" && /[.eE]/.test(v.trim()),
+          );
+          const allIntegers =
+            !hasDecimalNotation &&
+            values.every((v) => Number.isInteger(Number(v)));
+
+          type = allIntegers ? "BIGINT" : "DOUBLE PRECISION";
         } else if (values.length && values.every((v) => typeof v === "boolean")) {
           type = "BOOLEAN";
         } else if (values.length && values.every((v) => v instanceof Date)) {
@@ -15005,6 +15007,16 @@ app.get("/api/layers/:tableName/geojson", async (req, res) => {
         "latitude",
         "longitude",
       ],
+      // TMAT: sertakan identitas stasiun, pembacaan terbaru, dan riwayat
+      // agar popup titik dapat dibangun dari sumber public.tmat.
+      tmat: [
+        "gid", "id", "station_id", "code", "nama", "lokasi",
+        "kecamatan", "kabupaten", "provinsi", "latitude", "longitude",
+        "status", "device_id", "source", "kode_perusahaan", "kode_titik",
+        "detail", "ref_offset", "ref_paket", "ref_waktu", "ref_status",
+        "gwl", "rs_water", "synced_at", "created_at", "updated_at",
+        "current", "history",
+      ],
     };
 
     const excluded = new Set([geometryColumn, "geom", "geom_valid"]);
@@ -15380,7 +15392,7 @@ app.get("/api/layers/:tableName/geojson", async (req, res) => {
     const isUnlimitedAdminRiskPolygon = isExactAdminRiskPolygon;
 
     const outputGeometrySql =
-      isExactRawanKarhutlaAdmin || isExactAdminRiskPolygon
+      tableName === "tmat" || isExactRawanKarhutlaAdmin || isExactAdminRiskPolygon
         ? geometrySql
         : `ST_SimplifyPreserveTopology(${geometrySql}, ${simplifyTolerance})`;
     const outputPropertiesSql =
