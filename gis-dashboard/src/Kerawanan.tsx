@@ -263,6 +263,21 @@ const Kerawanan = () => {
   });
   const enterpriseIdentifyHighlightRef = useRef<any>(null);
 
+  // Popup khusus titik TMAT. Dipisahkan dari identify generik agar format
+  // informasi stasiun dan riwayat sensor tidak mengubah layer GIS lainnya.
+  const [tmatIdentify, setTmatIdentify] = useState<{
+    open: boolean;
+    properties: Record<string, any>;
+    position: { x: number; y: number };
+  }>({ open: false, properties: {}, position: { x: 12, y: 12 } });
+  const tmatDragRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    originX: number;
+    originY: number;
+  } | null>(null);
+
   const navigate = useNavigate();
   const [showMenuDropdown, setShowMenuDropdown] = useState(false);
   const [uploadedFiles, setUploadedFiles] = useState<File[]>([]);
@@ -853,6 +868,10 @@ const Kerawanan = () => {
   ] as const;
 
   const INFRA_IDS = INFRA_LAYERS.map((l) => l.id);
+
+  // Daftar legenda TMAT berisi satu baris untuk setiap feature/record.
+  // Klik baris tidak mengubah marker, posisi peta, zoom, atau popup.
+  const [tmatLegendRows, setTmatLegendRows] = useState<Array<Record<string, any>>>([]);
 
   const [infraData, setInfraData] = useState<
     Record<string, Array<Record<string, any>>>
@@ -2864,7 +2883,11 @@ if (
         }
       }
 
-      if (boundsToUse) {
+      if (String(tableName).toLowerCase() === "tmat") {
+        // TMAT: ambil cakupan seluruh dunia, bukan hanya viewport peta,
+        // agar daftar legenda memuat seluruh record yang dikirim endpoint.
+        boundsString = "-90,-180,90,180";
+      } else if (boundsToUse) {
         const [[minLat, minLng], [maxLat, maxLng]] = boundsToUse;
         boundsString = `${minLat},${minLng},${maxLat},${maxLng}`;
       } else {
@@ -3773,7 +3796,9 @@ if (
       let url = `${API_URL}/api/layers/${apiLayerName}/geojson?bounds=${encodeURIComponent(boundsString)}&zoom=${zoom}`;
 
       // Prioritas: DAS > Administrasi
-      if (selectedDas.length > 0) {
+      if (String(tableName).toLowerCase() === "tmat") {
+        // TMAT dimuat tanpa filter DAS/administrasi agar semua record tampil.
+      } else if (selectedDas.length > 0) {
         const dasNames = selectedDas.map((d) => d.nama_das);
         url += `&dasFilter=${encodeURIComponent(JSON.stringify(dasNames))}`;
         console.log(" Loading layer with DAS filtering:", tableName, dasNames);
@@ -3830,41 +3855,98 @@ if (
       };
       if (authToken) requestHeaders.Authorization = `Bearer ${authToken}`;
 
-      const response = await fetch(url, {
-        method: "GET",
-        headers: requestHeaders,
-        credentials: "same-origin",
-      });
+      const parseLayerResponse = async (response: Response) => {
+        const responseText = await response.text();
+        let parsed: any;
+        try {
+          parsed = responseText ? JSON.parse(responseText) : null;
+        } catch {
+          throw new Error(
+            `Respons API layer bukan JSON yang valid (HTTP ${response.status}).`,
+          );
+        }
+        if (!response.ok) {
+          const detail =
+            parsed?.message || parsed?.error || response.statusText ||
+            "Permintaan GeoJSON gagal";
+          throw new Error(`HTTP ${response.status}: ${detail}`);
+        }
+        return parsed?.type === "FeatureCollection"
+          ? parsed
+          : parsed?.geojson?.type === "FeatureCollection"
+            ? parsed.geojson
+            : parsed?.data?.type === "FeatureCollection"
+              ? parsed.data
+              : parsed;
+      };
 
-      const responseText = await response.text();
       let geojsonData: any;
-      try {
-        geojsonData = responseText ? JSON.parse(responseText) : null;
-      } catch {
-        throw new Error(
-          `Respons API layer bukan JSON yang valid (HTTP ${response.status}).`,
-        );
-      }
+      if (String(tableName).toLowerCase() === "tmat") {
+        // Ambil seluruh halaman TMAT. Endpoint layer menggunakan offset
+        // pagination; setiap feature dipertahankan sebagai record tersendiri.
+        const pageSize = 2000;
+        const allTmatFeatures: any[] = [];
+        let offset = 0;
+        let previousPageSignature = "";
 
-      if (!response.ok) {
-        const detail =
-          geojsonData?.message ||
-          geojsonData?.error ||
-          response.statusText ||
-          "Permintaan GeoJSON gagal";
-        throw new Error(`HTTP ${response.status}: ${detail}`);
-      }
+        // Jangan menyimpulkan bahwa data sudah habis hanya karena halaman
+        // berisi kurang dari pageSize. Backend dapat menerapkan page size
+        // internal (misalnya 5/10/100) meskipun client meminta 2.000.
+        // Teruskan offset sampai endpoint benar-benar mengembalikan 0 feature.
+        while (true) {
+          const pageUrl = `${url}&limit=${pageSize}&offset=${offset}`;
+          const pageResponse = await fetch(pageUrl, {
+            method: "GET",
+            headers: requestHeaders,
+            credentials: "same-origin",
+          });
+          const pageGeojson = await parseLayerResponse(pageResponse);
+          if (!pageGeojson || !Array.isArray(pageGeojson.features)) {
+            throw new Error(
+              `Format GeoJSON TMAT tidak sesuai pada offset ${offset}.`,
+            );
+          }
 
-      // Backend bisa mengembalikan FeatureCollection langsung atau membungkusnya
-      // dalam properti data/geojson. Normalisasi sebelum diproses Leaflet.
-      geojsonData =
-        geojsonData?.type === "FeatureCollection"
-          ? geojsonData
-          : geojsonData?.geojson?.type === "FeatureCollection"
-            ? geojsonData.geojson
-            : geojsonData?.data?.type === "FeatureCollection"
-              ? geojsonData.data
-              : geojsonData;
+          const pageFeatures = pageGeojson.features;
+          if (pageFeatures.length === 0) break;
+
+          const firstFeature = pageFeatures[0]?.properties || {};
+          const lastFeature = pageFeatures[pageFeatures.length - 1]?.properties || {};
+          const pageSignature = [
+            pageFeatures.length,
+            firstFeature.gid ?? firstFeature.id ?? firstFeature.station_id ?? "",
+            lastFeature.gid ?? lastFeature.id ?? lastFeature.station_id ?? "",
+          ].join("|");
+
+          // Gagal secara eksplisit jika backend mengabaikan offset. Jangan
+          // diam-diam menampilkan sebagian data seolah-olah sudah lengkap.
+          if (pageSignature === previousPageSignature) {
+            throw new Error(
+              `Pagination TMAT tidak bergerak: API mengulang halaman pada offset ${offset}. Periksa dukungan parameter offset di backend.`,
+            );
+          }
+
+          previousPageSignature = pageSignature;
+          allTmatFeatures.push(...pageFeatures);
+          offset += pageFeatures.length;
+        }
+
+        geojsonData = {
+          type: "FeatureCollection",
+          features: allTmatFeatures,
+        };
+        console.info("SIMITI: seluruh record TMAT berhasil dimuat melalui pagination", {
+          totalRecord: allTmatFeatures.length,
+          pageSize,
+        });
+      } else {
+        const response = await fetch(url, {
+          method: "GET",
+          headers: requestHeaders,
+          credentials: "same-origin",
+        });
+        geojsonData = await parseLayerResponse(response);
+      }
 
       if (!geojsonData || !Array.isArray(geojsonData.features)) {
         throw new Error(
@@ -4819,6 +4901,12 @@ if (
         const rows = geojsonData.features.map((f: any) => f.properties);
         setInfraData((prev) => ({ ...prev, [tableName]: rows }));
       }
+      if (String(tableName).toLowerCase() === "tmat") {
+        const rows = (geojsonData.features || [])
+          .filter((feature: any) => feature?.properties)
+          .map((feature: any) => ({ ...feature.properties }));
+        setTmatLegendRows(rows);
+      }
 
       // Styling function
       let styleFunction;
@@ -5361,6 +5449,11 @@ if (
           }
           const isBencanaLayer = BENCANA_FOCUS_LAYERS.has(String(tableName));
           const isSekatKanalLayer = String(tableName) === "sekat_kanal";
+          const isTmatLayer = String(tableName).toLowerCase() === "tmat";
+          // Status TMAT dibaca langsung dari kolom public.tmat.status.
+          // Hanya status "Sangat Rawan" yang mendapat outline merah tegas.
+          const tmatStatus = String(feature?.properties?.status ?? "").trim();
+          const isTmatVeryRawan = /^sangat\s+rawan$/i.test(tmatStatus);
           const sekatJenis = String(feature?.properties?.jenis ?? "").trim().toUpperCase();
           const sekatBahan = String(feature?.properties?.bahan ?? "").trim().toUpperCase();
 
@@ -5384,15 +5477,54 @@ if (
           // terbentuk ketika map sedang add/remove/invalidateSize.
           return window.L.circleMarker([lat, lng], {
             renderer: activeGeoJsonRenderer || sharedPointCanvasRenderer,
-            radius: isSekatKanalLayer ? (zoom > 10 ? 8 : zoom > 7 ? 7 : 6) : (zoom > 10 ? 6 : 4),
-            fillColor: tableColor,
-            color: isSekatKanalLayer ? "#FFFFFF" : "#000",
-            weight: isSekatKanalLayer ? 1.5 : 1,
+            radius: isTmatLayer ? (zoom > 10 ? 8 : 7) : isSekatKanalLayer ? (zoom > 10 ? 8 : zoom > 7 ? 7 : 6) : (zoom > 10 ? 6 : 4),
+            fillColor: isTmatLayer ? "#DC2626" : tableColor,
+            color: isTmatLayer
+              ? isTmatVeryRawan ? "#B91C1C" : "#FFFFFF"
+              : isSekatKanalLayer ? "#FFFFFF" : "#000",
+            weight: isTmatLayer
+              ? isTmatVeryRawan ? 3 : 2
+              : isSekatKanalLayer ? 1.5 : 1,
             opacity: 1,
-            fillOpacity: isSekatKanalLayer ? 0.95 : 0.7,
+            fillOpacity: isTmatLayer ? 1 : isSekatKanalLayer ? 0.95 : 0.7,
           });
         },
         onEachFeature: function (feature, layer) {
+          // TMAT hanya membuka popup setelah double-click.
+          // Single-click pada titik TMAT tidak memunculkan kartu.
+          if (String(tableName).toLowerCase() === "tmat") {
+            layer.on("dblclick", (event: any) => {
+              if (event?.originalEvent?.stopPropagation) {
+                event.originalEvent.stopPropagation();
+              }
+              // Tempatkan kartu TMAT di dekat titik yang diklik,
+              // bukan selalu menempel di pojok kanan atas peta.
+              const map: any = mapInstanceRef.current;
+              const clickLatLng = event?.latlng || layer?.getLatLng?.();
+              let position = { x: 12, y: 12 };
+
+              if (map && clickLatLng && typeof map.latLngToContainerPoint === "function") {
+                const point = map.latLngToContainerPoint(clickLatLng);
+                const size = map.getSize?.();
+                if (point && size) {
+                  const cardWidth = Math.min(290, Math.max(210, size.x - 24));
+                  const estimatedCardHeight = Math.min(390, Math.max(250, size.y - 24));
+                  position = {
+                    x: Math.max(12, Math.min(point.x + 14, size.x - cardWidth - 12)),
+                    y: Math.max(12, Math.min(point.y + 14, size.y - estimatedCardHeight - 12)),
+                  };
+                }
+              }
+
+              setTmatIdentify({
+                open: true,
+                properties: { ...(feature?.properties || {}) },
+                position,
+              });
+            });
+            return;
+          }
+
           layer.on("click", (event: any) => {
             if (event?.originalEvent?.stopPropagation) {
               event.originalEvent.stopPropagation();
@@ -5494,6 +5626,23 @@ if (
           }
         },
       });
+      if (String(tableName).toLowerCase() === "tmat") {
+        const receivedTmatCount = Array.isArray(geojsonData?.features)
+          ? geojsonData.features.length
+          : 0;
+        const renderedTmatCount = layerGroup.getLayers().length;
+        console.info("SIMITI TMAT: verifikasi record API vs marker peta", {
+          diterimaDariApi: receivedTmatCount,
+          markerTerbuat: renderedTmatCount,
+          tidakDirender: receivedTmatCount - renderedTmatCount,
+        });
+        if (receivedTmatCount !== renderedTmatCount) {
+          console.warn(
+            "SIMITI TMAT: ada feature yang tidak menjadi marker. Periksa geometri/koordinat pada record tersebut.",
+          );
+        }
+      }
+
       (layerGroup as any)._simitiExactGeometryClip =
         adminGeometryClipApplied ||
         (BENCANA_FOCUS_LAYERS.has(String(tableName)) &&
@@ -5566,6 +5715,7 @@ if (
       if (hasBottomTab) {
         // Mapping dari tableName ke tab id
         const tabMapping: Record<string, string> = {
+          tmat: "tmat",
           tutupan_lahan: "tutupanLahan",
           penutupan_lahan_2024: "penutupanLahan2024",
           pl2024: "pl2024",
@@ -8118,6 +8268,9 @@ if (
         setActiveBottomTab(String(tableName));
         setIsBottomSummaryOpen(true);
         console.log("SIMITI: tab peta risiko diaktifkan:", tableName);
+      } else if (String(tableName).toLowerCase() === "tmat") {
+        setActiveBottomTab("tmat");
+        setIsBottomSummaryOpen(true);
       }
 
       // Tambahkan layer ke active layers
@@ -9172,6 +9325,35 @@ if (
     }
   };
 
+  // Sinkronisasi katalog kategori dengan halaman Indeks Data Spasial.
+  // Event custom berlaku dalam tab yang sama; storage berlaku lintas tab.
+  const fetchLayersRef = useRef(fetchLayers);
+  fetchLayersRef.current = fetchLayers;
+
+  useEffect(() => {
+    const refreshCatalog = () => {
+      void fetchLayersRef.current();
+    };
+    const handleStorage = (event: StorageEvent) => {
+      if (event.key === "simiti_layers_updated_at") refreshCatalog();
+    };
+    const handleVisibility = () => {
+      if (document.visibilityState === "visible") refreshCatalog();
+    };
+
+    window.addEventListener("simiti:layers-updated", refreshCatalog);
+    window.addEventListener("storage", handleStorage);
+    window.addEventListener("focus", refreshCatalog);
+    document.addEventListener("visibilitychange", handleVisibility);
+
+    return () => {
+      window.removeEventListener("simiti:layers-updated", refreshCatalog);
+      window.removeEventListener("storage", handleStorage);
+      window.removeEventListener("focus", refreshCatalog);
+      document.removeEventListener("visibilitychange", handleVisibility);
+    };
+  }, []);
+
   const handleAddClick = (
     section: "kerawanan" | "mitigasiAdaptasi" | "lainnya" | "kejadian",
   ) => {
@@ -9971,6 +10153,38 @@ if (
     return m2 > 0 ? m2 / 10000 : null;
   };
 
+  const parseTmatJson = (value: any): any => {
+    if (typeof value !== "string") return value;
+    const trimmed = value.trim();
+    if (!trimmed) return null;
+    try { return JSON.parse(trimmed); } catch { return value; }
+  };
+
+  const firstTmatValue = (...values: any[]) =>
+    values.find((value) => value !== undefined && value !== null && value !== "");
+
+  const tmatHistoryRows = (rawHistory: any) => {
+    const parsed = parseTmatJson(rawHistory);
+    const rows = Array.isArray(parsed)
+      ? parsed
+      : Array.isArray(parsed?.history) ? parsed.history
+      : Array.isArray(parsed?.rows) ? parsed.rows
+      : Array.isArray(parsed?.items) ? parsed.items
+      : Array.isArray(parsed?.data) ? parsed.data
+      : parsed && typeof parsed === "object"
+        ? Object.entries(parsed).map(([date, value]: [string, any]) => ({
+            ...(value && typeof value === "object" ? value : { value }),
+            date: firstTmatValue(value?.tanggal, value?.date, date),
+          }))
+        : [];
+    return rows.slice(0, 7).map((row: any) => ({
+      date: firstTmatValue(row?.tanggal, row?.date, row?.waktu, row?.timestamp, row?.created_at, "—"),
+      tma: firstTmatValue(row?.gwl, row?.rs_water, row?.tma, row?.tinggi_muka_air, row?.water_level, "—"),
+      rain: firstTmatValue(row?.curah_hujan, row?.hujan, row?.rainfall, row?.rain, "—"),
+      humidity: firstTmatValue(row?.kelembaban_tanah, row?.kelembaban, row?.soil_moisture, row?.humidity, "—"),
+    }));
+  };
+
   const closeEnterpriseIdentify = () => {
     const map = mapInstanceRef.current;
     const highlight = enterpriseIdentifyHighlightRef.current;
@@ -10596,6 +10810,7 @@ if (
   };
 
   const layersWithBottomTabs = [
+    "tmat",
     "tutupan_lahan",
     "penutupan_lahan_2024",
     "pl2024",
@@ -10644,6 +10859,7 @@ if (
     if (!mapInstanceRef.current) return;
 
     const tabToLayerMapping: Record<string, string> = {
+      tmat: "tmat",
       tutupanLahan: "tutupan_lahan",
       penutupanLahan2024: "penutupan_lahan_2024",
       pl2024: "pl2024",
@@ -10992,6 +11208,11 @@ if (
 
     if (hasAutoKejadian) {
       tabs.push({ id: "listings", label: "Historis Bencana", icon: "📋" });
+    }
+
+    // TMAT: tabel atribut titik yang sedang aktif pada peta.
+    if (activeLayers.has("tmat")) {
+      tabs.push({ id: "tmat", label: "TMAT", icon: "💧" });
     }
 
     // Hanya tambahkan tab untuk layer-layer yang punya data bottom tabs
@@ -13523,6 +13744,62 @@ if (
           );
         }
         break;
+
+      case "tmat": {
+        const rows = tmatLegendRows;
+        if (activeLayers.has("tmat") && rows.length > 0) {
+          const columns = [
+            { label: "Lokasi", key: "lokasi" },
+            { label: "Provinsi", key: "provinsi" },
+            { label: "Kabupaten", key: "kabupaten" },
+            { label: "Kecamatan", key: "kecamatan" },
+            { label: "Status", key: "status" },
+          ];
+          const cellValue = (value: any) =>
+            value === null || value === undefined || value === "" ? "—" : String(value);
+          return (
+            <div className="kerawanan-risk-legend-content h-full min-h-0 flex flex-col">
+              <div className="kerawanan-risk-legend-scroll tmat-legend-scroll min-w-0 w-full flex-1 overflow-y-auto overflow-x-auto">
+                <table className="kerawanan-risk-legend-table w-full text-xs">
+                  <thead className="sticky top-0 bg-white z-10">
+                    <tr className="border-b border-gray-200">
+                      {columns.map((column) => (
+                        <th key={column.key} className="text-left py-1 px-2 font-medium text-gray-600 bg-white">
+                          {column.label}
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {rows.map((item, index) => (
+                      <tr
+                        key={String(item.gid ?? item.id ?? item.code ?? item.station_id ?? index)}
+                        className="border-b border-gray-100"
+                      >
+                        {columns.map((column) => (
+                          <td key={column.key} className="py-1 px-2 text-gray-700 break-words">
+                            {cellValue(item[column.key])}
+                          </td>
+                        ))}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          );
+        }
+        if (activeLayers.has("tmat")) {
+          return (
+            <div className="p-3 flex items-center justify-center h-full">
+              <div className="text-center text-gray-500">
+                <p className="text-sm">Tidak ada record TMAT yang dikirim oleh endpoint data</p>
+              </div>
+            </div>
+          );
+        }
+        break;
+      }
 
       case "risiko_banjir":
       case "risiko_banjir_bandang":
@@ -17324,6 +17601,19 @@ if (
           }
         }
 
+
+        /* TMAT: seluruh record tetap tersedia dalam tabel yang dapat discroll.
+           Panel tidak perlu memanjang ribuan piksel untuk 133 stasiun. */
+        .tmat-legend-scroll {
+          flex: 1 1 auto !important;
+          min-height: 0 !important;
+          max-height: 220px !important;
+          overflow-y: auto !important;
+          overflow-x: auto !important;
+          overscroll-behavior: contain;
+          scrollbar-gutter: stable;
+        }
+
         /* FINAL SIMITIGASI layout: categories stacked vertically,
            with two checkbox columns inside each category. */
         .kerawanan-layer-panel .simiti-layer-list.dashboard-scroll {
@@ -17762,7 +18052,8 @@ if (
                 const riskRows = isRiskLegend
                   ? ((risikoData as any)?.[activeBottomTab]?.length || 0)
                   : 0;
-                return `${isRiskLegend ? Math.max(130, 76 + riskRows * 30) : 200}px`;
+                const isTmatLegend = activeBottomTab === "tmat";
+                return `${isRiskLegend ? Math.max(130, 76 + riskRows * 30) : isTmatLegend ? 280 : 200}px`;
               })(),
               gridTemplateRows: isBottomSummaryOpen
                 ? "minmax(0, 1fr) var(--simiti-bottom-legend-height)"
@@ -17774,6 +18065,114 @@ if (
                 MAP — pusat visual seperti mockup
                ===================================================== */}
             <section className="kerawanan-map relative min-w-0 w-full min-h-0 xl:min-h-0 rounded-xl overflow-hidden bg-sky-100 border border-white shadow-sm">
+              {tmatIdentify.open && (() => {
+                const p = tmatIdentify.properties || {};
+                const current = parseTmatJson(p.current) || {};
+                const detail = parseTmatJson(p.detail) || {};
+                const historyRows = tmatHistoryRows(p.history);
+                // Status popup wajib berasal dari kolom public.tmat.status.
+                // Tampilkan sebagai teks netral, tanpa pewarnaan berdasarkan status.
+                const status = p.status === null || p.status === undefined || String(p.status).trim() === ""
+                  ? "—"
+                  : String(p.status).trim();
+                const stationName = firstTmatValue(p.kode_titik, p.code, p.id, p.nama, "TMAT");
+                const stationId = firstTmatValue(p.station_id, p.device_id, p.code, "—");
+                const readingDate = firstTmatValue(current.tanggal, current.date, current.waktu, current.timestamp, p.ref_waktu, p.updated_at, p.created_at, "—");
+                const waterLevel = firstTmatValue(current.gwl, current.rs_water, current.tma, current.tinggi_muka_air, current.water_level, p.gwl, p.rs_water, "—");
+                const rainfall = firstTmatValue(current.curah_hujan, current.hujan, current.rainfall, current.rain, detail.curah_hujan, "—");
+                const soilMoisture = firstTmatValue(current.kelembaban_tanah, current.kelembaban, current.soil_moisture, current.humidity, detail.kelembaban_tanah, "—");
+                const displayValue = (value: any) => value === null || value === undefined || value === "" ? "—" : typeof value === "object" ? JSON.stringify(value) : String(value);
+                const displayTmatDate = (value: any) => {
+                  if (value === null || value === undefined || value === "") return "—";
+                  const raw = String(value);
+                  const date = new Date(raw);
+                  if (!Number.isNaN(date.getTime()) && /^\d{4}-\d{2}-\d{2}/.test(raw)) {
+                    return `${String(date.getDate()).padStart(2, "0")}-${String(date.getMonth() + 1).padStart(2, "0")}-${date.getFullYear()}`;
+                  }
+                  return raw;
+                };
+                return (
+                  <div
+                    className="absolute z-[2600] w-[min(290px,calc(100%-24px))] overflow-hidden rounded-lg border border-slate-200 bg-white shadow-lg"
+                    style={{ left: `${tmatIdentify.position.x}px`, top: `${tmatIdentify.position.y}px`, touchAction: "none" }}
+                    onPointerMove={(event) => {
+                      const drag = tmatDragRef.current;
+                      if (!drag || drag.pointerId !== event.pointerId) return;
+                      const mapElement = event.currentTarget.closest(".kerawanan-map") as HTMLElement | null;
+                      if (!mapElement) return;
+                      const maxX = Math.max(12, mapElement.clientWidth - event.currentTarget.offsetWidth - 12);
+                      const maxY = Math.max(12, mapElement.clientHeight - event.currentTarget.offsetHeight - 12);
+                      setTmatIdentify((current) => ({
+                        ...current,
+                        position: {
+                          x: Math.max(12, Math.min(maxX, drag.originX + event.clientX - drag.startX)),
+                          y: Math.max(12, Math.min(maxY, drag.originY + event.clientY - drag.startY)),
+                        },
+                      }));
+                    }}
+                    onPointerUp={(event) => {
+                      if (tmatDragRef.current?.pointerId === event.pointerId) tmatDragRef.current = null;
+                    }}
+                    onPointerCancel={() => { tmatDragRef.current = null; }}
+                  >
+                    <div
+                      className="flex cursor-grab touch-none select-none items-center justify-between gap-3 border-b border-slate-100 bg-slate-50 px-3 py-2.5 active:cursor-grabbing"
+                      title="Geser popup"
+                      onPointerDown={(event) => {
+                        if ((event.target as HTMLElement).closest("button")) return;
+                        const popup = event.currentTarget.parentElement;
+                        if (!popup) return;
+                        tmatDragRef.current = {
+                          pointerId: event.pointerId,
+                          startX: event.clientX,
+                          startY: event.clientY,
+                          originX: tmatIdentify.position.x,
+                          originY: tmatIdentify.position.y,
+                        };
+                        try { event.currentTarget.setPointerCapture(event.pointerId); } catch {}
+                      }}
+                    >
+                      <div className="min-w-0 text-[12px] font-extrabold leading-5 text-slate-800">TMAT Masyarakat - {displayValue(stationName)}</div>
+                      <button
+                        type="button"
+                        onPointerDown={(event) => event.stopPropagation()}
+                        onClick={() => {
+                          tmatDragRef.current = null;
+                          setTmatIdentify({ open: false, properties: {}, position: { x: 12, y: 12 } });
+                        }}
+                        className="grid h-6 w-6 shrink-0 place-items-center rounded-full border border-slate-200 bg-white text-base leading-none text-slate-500 shadow-sm transition hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600"
+                        aria-label="Tutup informasi TMAT"
+                        title="Tutup"
+                      >×</button>
+                    </div>
+                    <div className="max-h-[min(58vh,390px)] overflow-y-auto px-2.5 pb-2.5 text-[10px]">
+                      <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2 border-b border-slate-100 py-1.5">
+                        <b className="text-slate-700">Status</b><span className="text-right font-semibold text-slate-800">{status}</span>
+                      </div>
+                      {[
+                        ["Stasiun", stationId],
+                        ["Tanggal", displayTmatDate(readingDate)],
+                        ["Tinggi Muka Air", `${displayValue(waterLevel)}${typeof waterLevel === "number" || /^-?\d+(\.\d+)?$/.test(String(waterLevel)) ? " cm" : ""}`],
+                        ["Curah Hujan", displayValue(rainfall)],
+                        ["Kelembapan Tanah", displayValue(soilMoisture)],
+                      ].map(([label, value], index) => (
+                        <div key={label} className={`grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-2 py-1.5 ${index % 2 === 0 ? "bg-slate-50" : "bg-white"}`}>
+                          <b className="text-slate-700">{label}</b><span className="break-words text-slate-700">{value}</span>
+                        </div>
+                      ))}
+                      <div className="mt-2 border-t border-slate-200 pt-2">
+                        <div className="mb-1.5 font-extrabold text-slate-800">7 Hari Terakhir</div>
+                        <div className="max-h-32 overflow-auto rounded-md border border-slate-200">
+                          <table className="w-full border-collapse text-[10px]">
+                            <thead className="sticky top-0 bg-slate-100 text-slate-700"><tr><th className="px-1.5 py-1.5 text-left">Tanggal</th><th className="px-1.5 py-1.5 text-right">TMA</th><th className="px-1.5 py-1.5 text-right">Hujan</th><th className="px-1.5 py-1.5 text-right">Lembab</th></tr></thead>
+                            <tbody>{historyRows.length ? historyRows.map((row: any, index: number) => <tr key={`${row.date}-${index}`} className="border-t border-slate-100 odd:bg-white even:bg-slate-50"><td className="whitespace-nowrap px-1.5 py-1.5">{displayTmatDate(row.date)}</td><td className="px-1.5 py-1.5 text-right">{displayValue(row.tma)}</td><td className="px-1.5 py-1.5 text-right">{displayValue(row.rain)}</td><td className="px-1.5 py-1.5 text-right">{displayValue(row.humidity)}</td></tr>) : <tr><td colSpan={4} className="px-2 py-3 text-center text-slate-400">Riwayat pengamatan tidak tersedia pada data history.</td></tr>}</tbody>
+                          </table>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
               <div ref={mapRef} id="simiti-map" className="absolute inset-0" />
 
               {/* BASEMAP SWITCHER */}

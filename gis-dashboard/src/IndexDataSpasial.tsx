@@ -9,6 +9,9 @@ import {
   FilePlus2,
   Layers3,
   LoaderCircle,
+  Pencil,
+  Save,
+  X,
   RefreshCw,
   Search,
   ShieldCheck,
@@ -77,6 +80,8 @@ const IndexDataSpasial: React.FC = () => {
   const [statusFilter, setStatusFilter] = useState<"all" | LayerStatus>("all");
   const [sectionFilter, setSectionFilter] = useState<"all" | Section>("all");
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editingSection, setEditingSection] = useState<Section | null>(null);
 
   const getToken = () =>
     localStorage.getItem("smiti_token") ||
@@ -217,7 +222,18 @@ const IndexDataSpasial: React.FC = () => {
         return;
       }
 
-      setNotice(`Perubahan data "${layer.name}" berhasil disimpan.`);
+      if (patch.section) {
+        // Beri tahu tab WebGIS lain agar katalog kategori langsung dimuat ulang.
+        try {
+          localStorage.setItem("simiti_layers_updated_at", String(Date.now()));
+        } catch {}
+        window.dispatchEvent(new Event("simiti:layers-updated"));
+        setEditingId(null);
+        setEditingSection(null);
+        setNotice(`Kategori "${layer.name}" berhasil dipindahkan ke ${SECTION_LABELS[patch.section]}.`);
+      } else {
+        setNotice(`Perubahan data "${layer.name}" berhasil disimpan.`);
+      }
       await loadLayers();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Gagal menyimpan perubahan.");
@@ -505,23 +521,27 @@ const IndexDataSpasial: React.FC = () => {
                           </div>
                         </td>
                         <td className="px-5 py-4">
-                          <select
-                            aria-label={`Kategori ${layer.name}`}
-                            value={layer.section}
-                            disabled={busy}
-                            onChange={(event) =>
-                              void updateLayer(layer, {
-                                section: event.target.value as Section,
-                              })
-                            }
-                            className="max-w-[220px] rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm disabled:opacity-50"
-                          >
-                            {SECTION_OPTIONS.map((section) => (
-                              <option key={section} value={section}>
-                                {SECTION_LABELS[section]}
-                              </option>
-                            ))}
-                          </select>
+                          {editingId === layer.id ? (
+                            <select
+                              aria-label={`Kategori ${layer.name}`}
+                              value={editingSection ?? layer.section}
+                              disabled={busy}
+                              onChange={(event) =>
+                                setEditingSection(event.target.value as Section)
+                              }
+                              className="w-full max-w-[220px] rounded-lg border border-emerald-300 bg-white px-3 py-2 text-sm outline-none ring-2 ring-emerald-50 disabled:opacity-50"
+                            >
+                              {SECTION_OPTIONS.map((section) => (
+                                <option key={section} value={section}>
+                                  {SECTION_LABELS[section]}
+                                </option>
+                              ))}
+                            </select>
+                          ) : (
+                            <span className="inline-flex rounded-lg bg-slate-100 px-3 py-2 text-sm font-medium text-slate-700">
+                              {SECTION_LABELS[layer.section]}
+                            </span>
+                          )}
                         </td>
                         <td className="px-5 py-4 text-slate-500">
                           {formatDate(layer.createdAt)}
@@ -546,10 +566,58 @@ const IndexDataSpasial: React.FC = () => {
                         </td>
                         <td className="px-5 py-4">
                           <div className="flex items-center justify-end gap-2">
+                            {editingId === layer.id ? (
+                              <>
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() => {
+                                    if (editingSection && editingSection !== layer.section) {
+                                      void updateLayer(layer, { section: editingSection });
+                                    } else {
+                                      setEditingId(null);
+                                      setEditingSection(null);
+                                    }
+                                  }}
+                                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                                >
+                                  {busy ? <LoaderCircle size={14} className="animate-spin" /> : <Save size={14} />}
+                                  Simpan
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() => {
+                                    setEditingId(null);
+                                    setEditingSection(null);
+                                  }}
+                                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 disabled:opacity-50"
+                                >
+                                  <X size={14} />
+                                  Batal
+                                </button>
+                              </>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={busy || editingId !== null}
+                                title={`Edit kategori ${layer.name}`}
+                                onClick={() => {
+                                  setEditingId(layer.id);
+                                  setEditingSection(layer.section);
+                                  setError("");
+                                  setNotice("");
+                                }}
+                                className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs font-semibold text-blue-700 hover:bg-blue-100 disabled:opacity-50"
+                              >
+                                <Pencil size={14} />
+                                Edit
+                              </button>
+                            )}
                             {layer.status === "draft" ? (
                               <button
                                 type="button"
-                                disabled={busy}
+                                disabled={busy || editingId === layer.id}
                                 onClick={() =>
                                   void updateLayer(layer, { status: "published" })
                                 }
@@ -565,7 +633,7 @@ const IndexDataSpasial: React.FC = () => {
                             ) : (
                               <button
                                 type="button"
-                                disabled={busy}
+                                disabled={busy || editingId === layer.id}
                                 onClick={() =>
                                   void updateLayer(layer, { status: "draft" })
                                 }
@@ -578,7 +646,7 @@ const IndexDataSpasial: React.FC = () => {
                               type="button"
                               title={`Hapus ${layer.name}`}
                               aria-label={`Hapus ${layer.name}`}
-                              disabled={busy}
+                              disabled={busy || editingId === layer.id}
                               onClick={() => void deleteLayer(layer)}
                               className="inline-flex items-center justify-center rounded-lg border border-red-200 p-2 text-red-600 hover:bg-red-50 disabled:opacity-50"
                             >
