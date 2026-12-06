@@ -123,12 +123,90 @@ const normalizeFeatures = (payload: ApiPayload): TmatPoint[] => {
   });
 };
 
+const metricFromRow = (row: AnyRecord, keys: string[]): number | null => {
+  for (const key of keys) {
+    const value = numberOrNull(row?.[key]);
+    if (value !== null) return value;
+  }
+  return null;
+};
+
+const dateTimeValue = (row: AnyRecord): number => {
+  const rawDate = textValue(row?.Tanggal, row?.tanggal, row?.date, row?.data_date);
+  const rawTime = textValue(row?.Jam, row?.jam, row?.time);
+  let dateMs = 0;
+
+  const namedMonth = rawDate.match(/^(\\d{1,2})-([A-Za-z]{3})-(\\d{4})$/);
+  if (namedMonth) {
+    const months: Record<string, number> = {
+      jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5,
+      jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11,
+    };
+    const month = months[namedMonth[2].toLowerCase()];
+    if (month !== undefined) {
+      dateMs = new Date(Number(namedMonth[3]), month, Number(namedMonth[1])).getTime();
+    }
+  } else {
+    const parsed = new Date(rawDate).getTime();
+    if (Number.isFinite(parsed)) dateMs = parsed;
+  }
+
+  const timeMatch = rawTime.match(/^(\\d{1,2}):(\\d{2})/);
+  if (timeMatch) dateMs += (Number(timeMatch[1]) * 60 + Number(timeMatch[2])) * 60 * 1000;
+  return dateMs;
+};
+
+const latestMetricFromRows = (rows: any[], keys: string[]): number | null => {
+  if (!Array.isArray(rows) || !rows.length) return null;
+  const valid = rows
+    .map((row: AnyRecord, index: number) => ({
+      value: metricFromRow(row, keys),
+      time: dateTimeValue(row),
+      index,
+    }))
+    .filter((row) => row.value !== null);
+
+  if (!valid.length) return null;
+  valid.sort((a, b) => (b.time - a.time) || (b.index - a.index));
+  return valid[0].value;
+};
+
 const normalizeAirData = (payload: ApiPayload): TmatPoint[] => {
   const records = Array.isArray(payload.data) ? payload.data : [];
 
   return records.map((p: AnyRecord, index: number) => {
     const current = p.current && typeof p.current === "object" ? p.current : {};
-    const history = Array.isArray(p.history) ? p.history : [];
+    const detail = p.detail && typeof p.detail === "object" ? p.detail : {};
+    const rawHistory = Array.isArray(p.history) ? p.history : [];
+    const tableLineData = Array.isArray(detail.ListTableLineData) ? detail.ListTableLineData : [];
+    const rainSensorData = Array.isArray(detail.ListIOTSensorRainFall) ? detail.ListIOTSensorRainFall : [];
+    const soilSensorData = Array.isArray(detail.ListIOTSensorSoilMoisture) ? detail.ListIOTSensorSoilMoisture : [];
+
+    // API dapat mengirim current.rain_fall / soil_moisture sebagai "NaN".
+    // Ambil nilai valid terakhir dari detail sensor atau ListTableLineData jika current kosong.
+    const rainFall =
+      metricFromRow(current, ["rain_fall", "RainFall", "rainFall"]) ??
+      metricFromRow(detail, ["RainFall", "rain_fall", "rainFall"]) ??
+      latestMetricFromRows(rainSensorData, ["RainFall", "rain_fall", "rainFall", "value", "Value"]) ??
+      latestMetricFromRows(tableLineData, ["RainFall", "rain_fall", "rainFall", "hujan", "curah_hujan"]);
+
+    const soilMoisture =
+      metricFromRow(current, ["soil_moisture", "SoilMoisture", "soilMoisture"]) ??
+      metricFromRow(detail, ["SoilMoisture", "soil_moisture", "soilMoisture"]) ??
+      latestMetricFromRows(soilSensorData, ["SoilMoisture", "soil_moisture", "soilMoisture", "value", "Value"]) ??
+      latestMetricFromRows(tableLineData, ["SoilMoisture", "soil_moisture", "soilMoisture", "kelembaban", "kelembaban_tanah"]);
+
+    // ListTableLineData memuat histori gabungan TMA, hujan, dan kelembaban.
+    // Normalisasi nama kolom agar popup dan grafik membaca format yang konsisten.
+    const lineHistory = tableLineData.map((row: AnyRecord) => ({
+      ...row,
+      tanggal: textValue(row.Tanggal, row.tanggal, row.date),
+      jam: textValue(row.Jam, row.jam, row.time),
+      water_level: metricFromRow(row, ["WaterLevel", "water_level", "waterLevel", "gwl", "tma"]),
+      rain_fall: metricFromRow(row, ["RainFall", "rain_fall", "rainFall", "hujan", "curah_hujan"]),
+      soil_moisture: metricFromRow(row, ["SoilMoisture", "soil_moisture", "soilMoisture", "kelembaban", "kelembaban_tanah"]),
+    }));
+    const history = lineHistory.length ? lineHistory : rawHistory;
 
     return {
       id: `air-${textValue(p.id, p.station_id, p.code, index + 1)}`,
@@ -140,10 +218,10 @@ const normalizeAirData = (payload: ApiPayload): TmatPoint[] => {
       district: textValue(p.kecamatan),
       latitude: numberOrNull(p.latitude),
       longitude: numberOrNull(p.longitude),
-      waterLevel: numberOrNull(current.water_level ?? p.gwl ?? p.rs_water),
-      rainFall: numberOrNull(current.rain_fall),
-      soilMoisture: numberOrNull(current.soil_moisture),
-      updatedAt: textValue(current.data_date, current.tanggal, p.updated_at, p.synced_at),
+      waterLevel: numberOrNull(current.water_level ?? p.gwl ?? p.rs_water ?? detail.WaterLevel),
+      rainFall,
+      soilMoisture,
+      updatedAt: textValue(current.data_date, current.tanggal, detail.Tanggal, p.updated_at, p.synced_at),
       source: textValue(current.data_source, p.source, "Air Gambut / SIPALAGA"),
       status: statusOf({ ...p, status: current.status_label ?? p.status }),
       history,
@@ -279,9 +357,13 @@ function TmatMapPopup({ point }: { point: TmatPoint }) {
   };
   const history = [...rawHistory]
     .sort((a, b) => {
-      const dateA = dateValue(a.tanggal ?? a.date ?? a.data_date);
-      const dateB = dateValue(b.tanggal ?? b.date ?? b.data_date);
-      return dateB - dateA;
+      const dateA = dateValue(a.tanggal ?? a.Tanggal ?? a.date ?? a.data_date);
+      const dateB = dateValue(b.tanggal ?? b.Tanggal ?? b.date ?? b.data_date);
+      const timeValue = (row: AnyRecord) => {
+        const match = textValue(row.jam, row.Jam, row.time).match(/^(\\d{1,2}):(\\d{2})/);
+        return match ? (Number(match[1]) * 60 + Number(match[2])) * 60 * 1000 : 0;
+      };
+      return (dateB + timeValue(b)) - (dateA + timeValue(a));
     })
     .slice(0, 7);
   const status = popupStatus(point);

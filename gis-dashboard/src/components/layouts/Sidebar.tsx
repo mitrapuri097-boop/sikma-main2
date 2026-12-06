@@ -31,6 +31,8 @@ import {
   Network,
   Globe2,
   RefreshCw,
+  ChevronLeft,
+  ChevronRight,
   ChevronDown,
   X,
   Circle,
@@ -216,6 +218,56 @@ const mainMenus: MenuItem[] = [
         title: "Historis TMA",
         href: "/tma/historis",
         icon: History,
+      },
+    ],
+  },
+
+  /* ============================================================
+     MONITORING TMAT
+     Integrasi data Air Gambut dan Titik Konsesi
+  ============================================================ */
+  {
+    title: "Peta Monitoring TMAT",
+    description: "Sebaran dan status titik pemantauan",
+    icon: MapPinned,
+    children: [
+      {
+        title: "Sebaran Titik Pemantauan",
+        href: "/tmat/peta/sebaran",
+        icon: Map,
+      },
+      {
+        title: "Peta Status TMAT",
+        href: "/tmat/peta/status",
+        icon: Activity,
+      },
+      {
+        title: "Peta Konsesi Gambut",
+        href: "/tmat/peta/konsesi",
+        icon: MapPinned,
+      },
+    ],
+  },
+
+  {
+    title: "Integrasi dan Sinkronisasi TMAT",
+    description: "Koneksi API dan proses sinkronisasi data",
+    icon: Network,
+    children: [
+      {
+        title: "Koneksi API TMAT",
+        href: "/tmat/integrasi/api",
+        icon: Globe2,
+      },
+      {
+        title: "Riwayat Sinkronisasi",
+        href: "/tmat/integrasi/sinkronisasi",
+        icon: RefreshCw,
+      },
+      {
+        title: "Status Koneksi API",
+        href: "/tmat/integrasi/status-koneksi",
+        icon: Activity,
       },
     ],
   },
@@ -1020,7 +1072,7 @@ export default function Sidebar({
           className="
             fixed
             inset-0
-            z-[1990]
+            z-40
             bg-slate-950/70
             backdrop-blur-[3px]
             md:hidden
@@ -1039,7 +1091,6 @@ export default function Sidebar({
           z-50
           flex
           h-screen
-          w-[288px]
           flex-col
           overflow-hidden
           border-r
@@ -1051,13 +1102,11 @@ export default function Sidebar({
           duration-300
           ease-in-out
 
-          max-md:z-[2000]
           md:relative
-          md:translate-x-0
 
-          ${collapsed ? "md:w-[80px]" : "md:w-[288px]"}
+          ${collapsed ? "md:w-[82px]" : "md:w-[292px]"}
 
-          ${mobileOpen ? "translate-x-0" : "-translate-x-full"}
+          ${mobileOpen ? "w-[292px]" : "-left-[292px] md:left-0"}
         `}
       >
         {/* ====================================================
@@ -1068,7 +1117,7 @@ export default function Sidebar({
           className={`
             relative
             flex
-            h-[70px]
+            h-[76px]
             shrink-0
             items-center
             border-b
@@ -1179,6 +1228,64 @@ export default function Sidebar({
               <X size={17} />
             </button>
           )}
+
+          {/* DESKTOP COLLAPSE */}
+
+          {!collapsed && onToggle && (
+            <button
+              type="button"
+              onClick={onToggle}
+              title="Collapse Sidebar"
+              className="
+                hidden
+                h-8
+                w-8
+                items-center
+                justify-center
+                rounded-lg
+                text-slate-400
+                transition-all
+                hover:bg-slate-800
+                hover:text-white
+                md:flex
+              "
+            >
+              <ChevronLeft size={17} />
+            </button>
+          )}
+
+          {/* EXPAND */}
+
+          {collapsed && onToggle && (
+            <button
+              type="button"
+              onClick={onToggle}
+              title="Expand Sidebar"
+              className="
+                absolute
+                -right-3
+                top-6
+                z-50
+                hidden
+                h-7
+                w-7
+                items-center
+                justify-center
+                rounded-full
+                border
+                border-slate-700
+                bg-slate-900
+                text-slate-300
+                shadow-xl
+                transition
+                hover:border-emerald-500/40
+                hover:text-white
+                md:flex
+              "
+            >
+              <ChevronRight size={14} />
+            </button>
+          )}
         </div>
 
         {/* ====================================================
@@ -1194,7 +1301,8 @@ export default function Sidebar({
             py-4
             scrollbar-thin
             scrollbar-track-transparent
-            scrollbar-thumb-slate-700
+            scrollbar-thumb-blue-400
+            hover:scrollbar-thumb-blue-300
           "
         >
           {/* MAIN SECTION */}
