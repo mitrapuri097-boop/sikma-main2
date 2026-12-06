@@ -1,4 +1,4 @@
-﻿// server.js - Updated with new schema and Excel processing + REFERENCE_MAPPING
+// server.js - Updated with new schema and Excel processing + REFERENCE_MAPPING
 require("dotenv").config();
 
 const express = require("express");
@@ -594,7 +594,10 @@ app.get("/api/laporan-pengguna", (req, res, next) => {
             '-'
           ) AS organization,
 
-          '-'::text AS unit,
+          COALESCE(
+            mu.name,
+            '-'
+          ) AS unit,
 
           COALESCE(
             mr.name,
@@ -639,6 +642,8 @@ app.get("/api/laporan-pengguna", (req, res, next) => {
         LEFT JOIN member_organizations o
           ON o.id = u.organization_id
 
+        LEFT JOIN master_units mu
+          ON mu.id = u.unit_id
 
         LEFT JOIN master_role mr
           ON mr.id = u.role_id
@@ -659,31 +664,33 @@ app.get("/api/laporan-pengguna", (req, res, next) => {
         SELECT
 
           (
-            SELECT COUNT(*)::int
+            SELECT COUNT(*)
             FROM users
             WHERE created_at >= $1::timestamp
               AND created_at < $2::timestamp
-          ) AS new_users,
+          )::int AS new_users,
 
           (
-            SELECT COUNT(*)::int
-            FROM system_access_log
-            WHERE created_at >= $1::timestamp
-              AND created_at < $2::timestamp
-              AND access_type = 'LOGIN'
-              AND action = 'LOGIN'
-          ) AS successful_logins,
-
-          0::int AS total_downloads,
+            SELECT COUNT(*)
+            FROM user_login_logs
+            WHERE login_time >= $1::timestamptz
+              AND login_time < $2::timestamptz
+              AND success = TRUE
+          )::int AS successful_logins,
 
           (
-            SELECT COUNT(*)::int
-            FROM system_access_log
-            WHERE created_at >= $1::timestamp
-              AND created_at < $2::timestamp
-              AND access_type = 'LOGIN'
-              AND action = 'PAGE_VIEW'
-          ) AS total_user_activities
+            SELECT COUNT(*)
+            FROM user_download_logs
+            WHERE download_time >= $1::timestamptz
+              AND download_time < $2::timestamptz
+          )::int AS total_downloads,
+
+          (
+            SELECT COUNT(*)
+            FROM user_activity_logs
+            WHERE activity_time >= $1::timestamptz
+              AND activity_time < $2::timestamptz
+          )::int AS total_user_activities
 
       `, [start, end]),
 
@@ -1106,7 +1113,7 @@ app.get("/api/laporan-pengguna", (req, res, next) => {
           "member_organizations",
 
         units:
-          "Belum tersedia (master_units belum dibuat)",
+          "master_units",
 
         roles:
           "master_role",
@@ -1115,13 +1122,13 @@ app.get("/api/laporan-pengguna", (req, res, next) => {
           "system_access_log",
 
         activityLogs:
-          "system_access_log",
+          "user_activity_logs",
 
         loginLogs:
-          "system_access_log",
+          "user_login_logs",
 
         downloadLogs:
-          "Belum tersedia (belum ada pencatatan unduhan)",
+          "user_download_logs",
 
         layerAuthorizations:
           "user_layer_authorizations",
@@ -14907,19 +14914,6 @@ app.get("/api/layers/:tableName/geojson", async (req, res) => {
         ? "geom"
         : null;
 
-    // TMAT: gunakan geom_valid bila tersedia; jika kosong, bentuk Point
-    // dari longitude/latitude agar record stasiun tetap muncul di peta.
-    const tmatGeometrySql =
-      tableName === "tmat" && columns.includes("latitude") && columns.includes("longitude")
-        ? `COALESCE(l.${geometryColumn || "geom_valid"}, CASE
-            WHEN l.latitude IS NOT NULL AND l.longitude IS NOT NULL
-              AND l.latitude::double precision BETWEEN -90 AND 90
-              AND l.longitude::double precision BETWEEN -180 AND 180
-            THEN ST_SetSRID(ST_MakePoint(l.longitude::double precision, l.latitude::double precision), 4326)
-            ELSE NULL
-          END)`
-        : null;
-
     if (!geometryColumn) {
       return res.status(422).json({
         success: false,
@@ -15081,10 +15075,7 @@ app.get("/api/layers/:tableName/geojson", async (req, res) => {
       fromSql += ` LEFT JOIN mapping_penutupan_lahan m ON CAST(l.pl2024_id AS TEXT) = CAST(m.kode_domain AS TEXT)`;
     }
 
-    const baseGeometrySql = tableName === "tmat" && tmatGeometrySql
-      ? tmatGeometrySql
-      : `l.${geometryColumn}`;
-    const conditions = [`${baseGeometrySql} IS NOT NULL`];
+    const conditions = [`l.${geometryColumn} IS NOT NULL`];
     const params = [];
 
     // Bounds memakai MBRIntersects agar kompatibel dengan MySQL 8 dan tidak
@@ -15100,7 +15091,6 @@ app.get("/api/layers/:tableName/geojson", async (req, res) => {
     // hasil sehingga jumlah polygon berubah saat peta digeser/dizoom.
     const useViewportBounds =
       Boolean(bounds) &&
-      tableName !== "tmat" &&
       !(tableName === "rawan_karhutla" && adminFilterRequested) &&
       !["lahan_gambut", "lahan_gambut_2"].includes(tableName);
 
@@ -15126,7 +15116,7 @@ app.get("/api/layers/:tableName/geojson", async (req, res) => {
 
     // Geometry output harus dideklarasikan sebelum filter DAS,
     // karena layer risiko memakai ST_Intersection dengan boundary DAS.
-    let geometrySql = baseGeometrySql;
+    let geometrySql = `l.${geometryColumn}`;
 
     // Filter DAS: gunakan boundary union, tetapi tetap kembalikan geometry asli
     // untuk layer selain risiko_banjir dan risiko_kekeringan.
@@ -15657,10 +15647,7 @@ app.get("/api/layers/:tableName/statistics", async (req, res) => {
     }
 
     const params = [];
-    const baseGeometrySql = tableName === "tmat" && tmatGeometrySql
-      ? tmatGeometrySql
-      : `l.${geometryColumn}`;
-    const conditions = [`${baseGeometrySql} IS NOT NULL`];
+    const conditions = [`l.${geometryColumn} IS NOT NULL`];
 
     let adminJoin = "";
     let measuredGeom = `l.${geometryColumn}`;
@@ -24871,6 +24858,69 @@ app.get("/api/my-location/dashboard-demo", (req, res) => {
   });
 });
 
+// TMAT API PROXY - API KEY TIDAK PERNAH DIKIRIM KE FRONTEND
+// .env: TMAT_API_KEY=...
+// ============================================================
+const TMAT_API_BASE_URL = "https://api-gateway.kemenlh.go.id";
+const TMAT_API_KEY = process.env.TMAT_API_KEY || "";
+
+async function fetchTmatUpstream(endpoint) {
+  if (!TMAT_API_KEY) {
+    const error = new Error("TMAT_API_KEY belum dikonfigurasi pada backend .env");
+    error.statusCode = 503;
+    throw error;
+  }
+  const response = await fetch(`${TMAT_API_BASE_URL}${endpoint}`, {
+    method: "GET",
+    headers: {
+      "Accept": "application/json",
+      "api-key": TMAT_API_KEY
+    },
+    signal: AbortSignal.timeout(45000)
+  });
+  const raw = await response.text();
+  let payload;
+  try { payload = raw ? JSON.parse(raw) : {}; }
+  catch { payload = { message: raw.slice(0, 1000) }; }
+  if (!response.ok) {
+    const error = new Error(`TMAT upstream HTTP ${response.status}`);
+    error.statusCode = response.status;
+    error.payload = payload;
+    throw error;
+  }
+  return payload;
+}
+
+app.get("/api/tmat/air-gambut", async (req, res) => {
+  try {
+    const payload = await fetchTmatUpstream("/tmat/api/air-gambut");
+    res.set("Cache-Control", "no-store");
+    res.json(payload);
+  } catch (error) {
+    console.error("[TMAT] Air Gambut:", error.message);
+    res.status(error.statusCode || 502).json({
+      success: false,
+      message: error.message,
+      upstream: error.payload || null
+    });
+  }
+});
+
+app.get("/api/tmat/konsesi", async (req, res) => {
+  try {
+    const payload = await fetchTmatUpstream("/tmat/api/gambut/v1/konsesi");
+    res.set("Cache-Control", "no-store");
+    res.json(payload);
+  } catch (error) {
+    console.error("[TMAT] Konsesi:", error.message);
+    res.status(error.statusCode || 502).json({
+      success: false,
+      message: error.message,
+      upstream: error.payload || null
+    });
+  }
+});
+
 app.use((req, res) => {
   console.warn(`ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¦ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¯ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¸ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â [404] ${req.method} ${req.originalUrl}`);
   res.status(404).json({
@@ -24881,6 +24931,8 @@ app.use((req, res) => {
   });
 });
 
+
+// ============================================================
 const PORT = process.env.PORT || 3001;
 
 const startServer = async () => {
@@ -24917,7 +24969,6 @@ const startServer = async () => {
 };
 
 void startServer();
-
 
 
 
