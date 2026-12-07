@@ -18,6 +18,7 @@ import DashboardTMA from "./components/pages/DashboardTMA";
 import MonitoringTMA from "./components/pages/MonitoringTMA";
 import PetaTMA from "./components/pages/PetaTMA";
 import SebaranTitikPemantauanTMAT from "./views/tmat/SebaranTitikPemantauanTMAT";
+import PetaKonsesiGambut from "./views/tmat/PetaKonsesiGambut";
 import HistorisTMA from "./components/pages/HistorisTMA";
 import PetaPrediksiGenangan from "./components/pages/PetaPrediksiGenangan";
 import EnterpriseLayout from "./components/layouts/EnterpriseLayout";
@@ -154,6 +155,7 @@ createRoot(rootElement).render(
             <Route path="/tma/peta" element={<PetaTMA />} />
             <Route path="/tma/historis" element={<HistorisTMA />} />
             <Route path="/tmat/peta/sebaran" element={<SebaranTitikPemantauanTMAT />} />
+            <Route path="/tmat/peta/konsesi" element={<PetaKonsesiGambut />} />
             <Route path="/proyeksi-banjir/peta-genangan" element={<PetaPrediksiGenangan />} />
             {/* ==================================================
                 DATA KEBENCANAAN
