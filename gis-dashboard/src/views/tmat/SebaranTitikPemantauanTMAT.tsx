@@ -15,7 +15,7 @@ const AIR_API = `${API_URL}/api/tmat/air-gambut`;
 const KONSESI_API = `${API_URL}/api/tmat/konsesi`;
 
 type AnyRecord = Record<string, any>;
-type Status = "hijau" | "kuning" | "merah" | "unknown";
+type Status = "tergenang" | "normal" | "rawan" | "sangat-rawan" | "unknown";
 
 interface TmatPoint {
   id: string;
@@ -59,16 +59,26 @@ const textValue = (...values: any[]) => {
 };
 
 const statusOf = (p: AnyRecord): Status => {
+  // Klasifikasi utama mengikuti ambang TMAT pada legenda resmi (cm).
+  const level = numberOrNull(
+    p.waterLevel ?? p.water_level ?? p.WaterLevel ?? p.gwl ?? p.rs_water ??
+    p.current?.water_level ?? p.detail?.WaterLevel
+  );
+  if (level !== null) {
+    if (level > 0) return "tergenang";
+    if (level > -40) return "normal";
+    if (level > -80) return "rawan";
+    return "sangat-rawan";
+  }
+
   const raw = textValue(
     p.status, p.Status, p.status_tmat, p.kategori_status,
-    p.kategori, p.warna, p.class_status
+    p.kategori, p.warna, p.class_status, p.status_label, p.current?.status_label
   ).toLowerCase();
-
-  if (raw.includes("hijau") || raw.includes("normal") || raw.includes("aman")) return "hijau";
-  if (raw.includes("kuning") || raw.includes("oranye") || raw.includes("orange") ||
-      raw.includes("waspada") || raw.includes("siaga")) return "kuning";
-  if (raw.includes("merah") || raw.includes("bahaya") || raw.includes("kritis")) return "merah";
-
+  if (/tergenang|biru|\bblue\b/.test(raw)) return "tergenang";
+  if (/sangat\s*rawan|sangat\s*bahaya|merah|\bred\b/.test(raw)) return "sangat-rawan";
+  if (/rawan|oranye|orange|kuning|waspada|siaga|\bwarning\b/.test(raw)) return "rawan";
+  if (/normal|aman|hijau|\bgreen\b/.test(raw)) return "normal";
   return "unknown";
 };
 
@@ -248,9 +258,10 @@ const normalizeAirData = (payload: ApiPayload): TmatPoint[] => {
 };
 
 const statusColor: Record<Status, string> = {
-  hijau: "#16A34A",
-  kuning: "#EAB308",
-  merah: "#DC2626",
+  tergenang: "#3B82F6",
+  normal: "#10B981",
+  rawan: "#F97316",
+  "sangat-rawan": "#EF4444",
   unknown: "#64748B",
 };
 
@@ -304,9 +315,10 @@ const createTmatWaterDropIcon = (status: Status, selected = false, konsesi = fal
 };
 
 const statusLabel: Record<Status, string> = {
-  hijau: "Normal",
-  kuning: "Waspada",
-  merah: "Siaga",
+  tergenang: "Tergenang",
+  normal: "Normal",
+  rawan: "Rawan",
+  "sangat-rawan": "Sangat Rawan",
   unknown: "Belum diklasifikasikan",
 };
 
@@ -391,25 +403,15 @@ const formatPopupTma = (value: number | null) =>
 const formatPopupMetric = (value: number | null) =>
   value === null ? "—" : String(value);
 
-const popupStatus = (point: TmatPoint) => {
-  const current = point.properties?.current || {};
-  return textValue(
-    current.status_label,
-    point.properties?.status_label,
-    point.properties?.status,
-    point.properties?.Status,
-    point.properties?.status_tmat,
-    point.properties?.kategori_status,
-    statusLabel[point.status]
-  ).toUpperCase();
-};
+const popupStatus = (point: TmatPoint) => statusLabel[point.status].toUpperCase();
 
 const popupStatusColor = (label: string) => {
   const value = label.toLowerCase();
-  if (/sangat rawan|rawan|bahaya|kritis|merah|siaga/.test(value)) return "#D93645";
-  if (/waspada|kuning|oranye|orange/.test(value)) return "#D99A16";
-  if (/aman|normal|hijau/.test(value)) return "#15945B";
-  return "#64748B";
+  if (/tergenang|biru|blue/.test(value)) return statusColor.tergenang;
+  if (/sangat\s*rawan|sangat\s*bahaya|merah|red/.test(value)) return statusColor["sangat-rawan"];
+  if (/rawan|oranye|orange|kuning|waspada|siaga/.test(value)) return statusColor.rawan;
+  if (/aman|normal|hijau|green/.test(value)) return statusColor.normal;
+  return statusColor.unknown;
 };
 
 function TmatMapPopup({ point }: { point: TmatPoint }) {
@@ -509,7 +511,6 @@ function TmatMapPopup({ point }: { point: TmatPoint }) {
 export default function SebaranTitikPemantauanTMAT() {
   const [points, setPoints] = useState<TmatPoint[]>([]);
   const [konsesiPoints, setKonsesiPoints] = useState<TmatPoint[]>([]);
-  const [statistics, setStatistics] = useState({ hijau: 0, kuning: 0, merah: 0, total: 0 });
   const [konsesiCount, setKonsesiCount] = useState<number | null>(null);
   const [selected, setSelected] = useState<TmatPoint | null>(null);
   const [loading, setLoading] = useState(true);
@@ -555,22 +556,12 @@ export default function SebaranTitikPemantauanTMAT() {
 
       if (konsesiResponse?.ok) {
         const konsesiPayload = await konsesiResponse.json() as ApiPayload;
-        const konsesiRoot = unwrap(konsesiPayload);
         const normalizedKonsesi = normalizeFeatures(konsesiPayload);
-        const stats = konsesiPayload.statistics || konsesiRoot.statistics || {};
-
         setKonsesiPoints(normalizedKonsesi);
         setKonsesiCount(normalizedKonsesi.length);
-        setStatistics({
-          hijau: Number(stats.hijau ?? 0),
-          kuning: Number(stats.kuning ?? 0),
-          merah: Number(stats.merah ?? 0),
-          total: Number(stats.total ?? normalizedKonsesi.length),
-        });
       } else {
         setKonsesiPoints([]);
         setKonsesiCount(null);
-        setStatistics({ hijau: 0, kuning: 0, merah: 0, total: 0 });
       }
 
       setLastUpdated(textValue(
@@ -606,12 +597,16 @@ export default function SebaranTitikPemantauanTMAT() {
       (!company || p.company === company) && (!status || p.status === status);
   }), [konsesiPoints, search, province, company, status]);
 
-  const communityStats = useMemo(() => ({
-    total: points.length,
-    hijau: points.filter((p) => p.status === "hijau").length,
-    kuning: points.filter((p) => p.status === "kuning").length,
-    merah: points.filter((p) => p.status === "merah").length,
-  }), [points]);
+  const countByStatus = (rows: TmatPoint[]) => ({
+    total: rows.length,
+    tergenang: rows.filter((p) => p.status === "tergenang").length,
+    normal: rows.filter((p) => p.status === "normal").length,
+    rawan: rows.filter((p) => p.status === "rawan").length,
+    sangatRawan: rows.filter((p) => p.status === "sangat-rawan").length,
+    unknown: rows.filter((p) => p.status === "unknown").length,
+  });
+  const communityStats = useMemo(() => countByStatus(points), [points]);
+  const konsesiClassStats = useMemo(() => countByStatus(konsesiPoints), [konsesiPoints]);
 
   const tableRows = tableSource === "masyarakat" ? filtered : filteredKonsesi;
 
@@ -649,39 +644,48 @@ export default function SebaranTitikPemantauanTMAT() {
 
       {error && <div className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-700"><AlertCircle size={16} className="mt-0.5 shrink-0" /><div><b>Data belum berhasil dimuat.</b><div className="mt-1">{error} Pastikan TMAT_API_KEY sudah disetel di backend dan server sudah direstart.</div></div></div>}
 
-      <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
+      <section className="grid grid-cols-1 gap-3 xl:grid-cols-2">
         {[
-          { label: "Titik Masyarakat", value: communityStats.total, icon: Waves, color: "blue", hint: "API Air Gambut" },
-          { label: "Titik Konsesi", value: statistics.total, icon: MapPinned, color: "cyan", hint: "API Gambut Indonesia" },
-          { label: "Masyarakat · Normal", value: communityStats.hijau, icon: CheckCircle2, color: "emerald", hint: "Status teridentifikasi" },
-          { label: "Masyarakat · Waspada", value: communityStats.kuning, icon: Activity, color: "amber", hint: "Status teridentifikasi" },
-          { label: "Masyarakat · Siaga", value: communityStats.merah, icon: AlertCircle, color: "rose", hint: "Status teridentifikasi" },
-          { label: "Konsesi · Normal", value: statistics.hijau, icon: CheckCircle2, color: "emerald", hint: "Status Konsesi" },
-          { label: "Konsesi · Waspada", value: statistics.kuning, icon: Activity, color: "orange", hint: "Status Konsesi" },
-          { label: "Konsesi · Siaga", value: statistics.merah, icon: AlertCircle, color: "rose", hint: "Status Konsesi" },
-        ].map((item) => {
-          const Icon = item.icon;
-          const colors: Record<string, string> = { blue: "bg-blue-50 text-blue-600 ring-blue-100", cyan: "bg-cyan-50 text-cyan-700 ring-cyan-100", orange: "bg-orange-50 text-orange-700 ring-orange-100", emerald: "bg-emerald-50 text-emerald-600 ring-emerald-100", amber: "bg-amber-50 text-amber-600 ring-amber-100", rose: "bg-rose-50 text-rose-600 ring-rose-100" };
-          return <div key={item.label} className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
-            <div className="flex items-center justify-between"><span className="text-[11px] font-semibold text-slate-500">{item.label}</span><span className={`rounded-xl p-2 ring-1 ${colors[item.color]}`}><Icon size={18} /></span></div>
-            <div className="mt-2 text-3xl font-extrabold tracking-tight text-slate-900">{loading ? "…" : item.value.toLocaleString("id-ID")}</div>
-            <div className="mt-1 text-[10px] text-slate-400">{item.hint}</div>
+          { title: "Pemantauan Masyarakat", subtitle: "API Air Gambut", stats: communityStats, icon: Waves, accent: "#0EA5E9" },
+          { title: "Pemantauan Konsesi", subtitle: "API Gambut Indonesia", stats: konsesiClassStats, icon: MapPinned, accent: "#6366F1" },
+        ].map((group) => {
+          const Icon = group.icon;
+          const items: { key: Status; label: string; value: number }[] = [
+            { key: "tergenang", label: "Tergenang", value: group.stats.tergenang },
+            { key: "normal", label: "Normal", value: group.stats.normal },
+            { key: "rawan", label: "Rawan", value: group.stats.rawan },
+            { key: "sangat-rawan", label: "Sangat Rawan", value: group.stats.sangatRawan },
+          ];
+          return <div key={group.title} className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+            <div className="flex items-center justify-between border-b border-slate-100 px-4 py-3">
+              <div className="flex items-center gap-3">
+                <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-slate-50 text-slate-700 ring-1 ring-slate-200"><Icon size={19} /></span>
+                <div><div className="text-sm font-extrabold text-slate-800">{group.title}</div><div className="mt-0.5 text-[10px] font-medium text-slate-400">{group.subtitle}</div></div>
+              </div>
+              <div className="text-right"><div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">Total titik</div><div className="text-2xl font-black tabular-nums text-slate-900">{loading ? "—" : group.stats.total.toLocaleString("id-ID")}</div></div>
+            </div>
+            <div className="grid grid-cols-2 divide-x divide-y divide-slate-100 sm:grid-cols-4 sm:divide-y-0">
+              {items.map((item) => <div key={item.key} className="px-3 py-3">
+                <div className="mb-2 flex items-center gap-2"><span className="h-2.5 w-2.5 rounded-full ring-2 ring-white shadow-sm" style={{ backgroundColor: statusColor[item.key] }} /><span className="text-[10px] font-semibold text-slate-500">{item.label}</span></div>
+                <div className="text-xl font-extrabold tabular-nums text-slate-800">{loading ? "—" : item.value.toLocaleString("id-ID")}</div>
+              </div>)}
+            </div>
           </div>;
         })}
-      </div>
+      </section>
 
       <div className="flex flex-wrap items-end gap-3 rounded-2xl border border-slate-200 bg-white p-3 shadow-sm">
         <div className="mr-auto flex items-center gap-2 text-xs font-bold text-slate-700"><SlidersHorizontal size={16} className="text-cyan-600" /> Filter Data</div>
         <label className="min-w-[170px] flex-1 text-[10px] font-semibold text-slate-500">Provinsi<select value={province} onChange={(e) => setProvince(e.target.value)} className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700"><option value="">Semua Provinsi</option>{provinces.map((v) => <option key={v}>{v}</option>)}</select></label>
         <label className="min-w-[170px] flex-1 text-[10px] font-semibold text-slate-500">Perusahaan<select value={company} onChange={(e) => setCompany(e.target.value)} className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700"><option value="">Semua Perusahaan</option>{companies.map((v) => <option key={v}>{v}</option>)}</select></label>
-        <label className="min-w-[150px] flex-1 text-[10px] font-semibold text-slate-500">Status<select value={status} onChange={(e) => setStatus(e.target.value)} className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700"><option value="">Semua Status</option><option value="hijau">Hijau / Normal</option><option value="kuning">Kuning / Waspada</option><option value="merah">Merah / Siaga</option><option value="unknown">Belum diklasifikasikan</option></select></label>
+        <label className="min-w-[150px] flex-1 text-[10px] font-semibold text-slate-500">Status<select value={status} onChange={(e) => setStatus(e.target.value)} className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700"><option value="">Semua Status</option><option value="tergenang">Tergenang</option><option value="normal">Normal</option><option value="rawan">Rawan</option><option value="sangat-rawan">Sangat Rawan</option><option value="unknown">Belum diklasifikasikan</option></select></label>
         <button onClick={() => { setProvince(""); setCompany(""); setStatus(""); setSearch(""); }} className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-bold text-slate-600 hover:bg-slate-50"><X size={13} className="mr-1 inline" />Reset</button>
       </div>
 
       <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
           <div className="flex flex-wrap items-center justify-between gap-2 bg-[#082B52] px-4 py-3 text-white">
             <div className="flex items-center gap-2 text-sm font-bold"><Layers3 size={17} /> Peta Sebaran Titik Pemantauan TMAT</div>
-            <div className="flex items-center gap-3 text-[10px]"><span className="inline-flex items-center gap-1.5"><i className="inline-block h-3 w-2.5 rounded-t-full rounded-br-full rounded-bl-sm rotate-[-45deg] bg-emerald-400 shadow-sm" /> Hijau</span><span className="inline-flex items-center gap-1.5"><i className="inline-block h-3 w-2.5 rounded-t-full rounded-br-full rounded-bl-sm rotate-[-45deg] bg-amber-400 shadow-sm" /> Kuning</span><span className="inline-flex items-center gap-1.5"><i className="inline-block h-3 w-2.5 rounded-t-full rounded-br-full rounded-bl-sm rotate-[-45deg] bg-rose-500 shadow-sm" /> Merah</span><button onClick={() => setShowAir((v) => !v)} className={`rounded-lg px-2.5 py-1.5 ${showAir ? "bg-emerald-500 text-white" : "bg-white/10 hover:bg-white/20"}`}><Waves size={12} className="mr-1 inline" />Masyarakat ({points.length.toLocaleString("id-ID")})</button><button onClick={() => setShowKonsesi((v) => !v)} className={`rounded-lg px-2.5 py-1.5 ${showKonsesi ? "bg-cyan-500" : "bg-white/10 hover:bg-white/20"}`}><Layers3 size={12} className="mr-1 inline" />Konsesi {konsesiCount === null ? "" : `(${konsesiCount})`}</button></div>
+            <div className="flex flex-wrap items-center gap-3 text-[10px]"><span className="inline-flex items-center gap-1.5"><i className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: statusColor.tergenang }} /> Tergenang</span><span className="inline-flex items-center gap-1.5"><i className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: statusColor.normal }} /> Normal</span><span className="inline-flex items-center gap-1.5"><i className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: statusColor.rawan }} /> Rawan</span><span className="inline-flex items-center gap-1.5"><i className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: statusColor["sangat-rawan"] }} /> Sangat Rawan</span><button onClick={() => setShowAir((v) => !v)} className={`rounded-lg px-2.5 py-1.5 ${showAir ? "bg-emerald-500 text-white" : "bg-white/10 hover:bg-white/20"}`}><Waves size={12} className="mr-1 inline" />Masyarakat ({points.length.toLocaleString("id-ID")})</button><button onClick={() => setShowKonsesi((v) => !v)} className={`rounded-lg px-2.5 py-1.5 ${showKonsesi ? "bg-cyan-500" : "bg-white/10 hover:bg-white/20"}`}><Layers3 size={12} className="mr-1 inline" />Konsesi {konsesiCount === null ? "" : `(${konsesiCount})`}</button></div>
           </div>
           <div className="relative h-[430px] md:h-[560px]">
             <MapContainer center={[-2.5, 118]} zoom={5} scrollWheelZoom zoomControl={true} className="h-full w-full">
@@ -717,12 +721,19 @@ export default function SebaranTitikPemantauanTMAT() {
                   </Marker>
                 ))}
             </MapContainer>
-            <div className="absolute bottom-3 left-3 z-[500] rounded-xl border border-white/20 bg-slate-950/85 px-3 py-2 text-[10px] text-white shadow-xl">
-              <div className="mb-1 font-bold">Legenda Status</div>
-              <div className="space-y-1"><div><i className="mr-2 inline-block h-2 w-2 rounded-full bg-emerald-500" />Hijau · Normal</div><div><i className="mr-2 inline-block h-2 w-2 rounded-full bg-amber-400" />Kuning · Waspada</div><div><i className="mr-2 inline-block h-2 w-2 rounded-full bg-rose-500" />Merah · Siaga</div><div><i className="mr-2 inline-block h-2 w-2 rounded-full bg-slate-400" />Belum diklasifikasikan</div></div>
+            <div className="absolute bottom-3 left-3 z-[500] min-w-[190px] rounded-xl border border-white/20 bg-slate-950/90 px-3 py-2.5 text-[10px] text-white shadow-xl backdrop-blur-sm">
+              <div className="mb-2 font-bold tracking-wide">LEGENDA TMAT</div>
+              <div className="space-y-1.5">
+                {[
+                  { key: "tergenang" as Status, label: "Tergenang", range: "Nilai TMAT > 0 cm" },
+                  { key: "normal" as Status, label: "Normal", range: "−40 cm < nilai ≤ 0 cm" },
+                  { key: "rawan" as Status, label: "Rawan", range: "−80 cm < nilai ≤ −40 cm" },
+                  { key: "sangat-rawan" as Status, label: "Sangat Rawan", range: "Nilai TMAT ≤ −80 cm" },
+                ].map((item) => <div key={item.key} className="flex items-center justify-between gap-4"><span className="inline-flex items-center gap-2"><i className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: statusColor[item.key] }} />{item.label}</span><span className="text-[9px] text-slate-300">{item.range}</span></div>)}
+              </div>
             </div>
             {loading && <div className="absolute inset-0 z-[600] flex items-center justify-center bg-white/75 text-sm font-semibold text-slate-600"><RefreshCw size={17} className="mr-2 animate-spin" />Mengambil data TMAT…</div>}
-            {!loading && !filtered.some((p) => p.latitude !== null && p.longitude !== null) && <div className="absolute right-3 top-3 z-[500] rounded-lg bg-amber-50 px-3 py-2 text-[11px] font-semibold text-amber-800 shadow">Belum ada koordinat Point yang dapat dipetakan dari response API.</div>}
+            {!loading && !((showAir && filtered.some((p) => p.latitude !== null && p.longitude !== null)) || (showKonsesi && konsesiPoints.some((p) => p.latitude !== null && p.longitude !== null))) && <div className="absolute right-3 top-3 z-[500] rounded-lg bg-amber-50 px-3 py-2 text-[11px] font-semibold text-amber-800 shadow">Belum ada koordinat Point yang dapat dipetakan dari response API.</div>}
           </div>
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 px-4 py-2 text-[10px] text-slate-500">
             <span>
