@@ -594,10 +594,7 @@ app.get("/api/laporan-pengguna", (req, res, next) => {
             '-'
           ) AS organization,
 
-          COALESCE(
-            mu.name,
-            '-'
-          ) AS unit,
+          '-'::text AS unit,
 
           COALESCE(
             mr.name,
@@ -642,8 +639,7 @@ app.get("/api/laporan-pengguna", (req, res, next) => {
         LEFT JOIN member_organizations o
           ON o.id = u.organization_id
 
-        LEFT JOIN master_units mu
-          ON mu.id = u.unit_id
+
 
         LEFT JOIN master_role mr
           ON mr.id = u.role_id
@@ -672,24 +668,30 @@ app.get("/api/laporan-pengguna", (req, res, next) => {
 
           (
             SELECT COUNT(*)
-            FROM user_login_logs
-            WHERE login_time >= $1::timestamptz
-              AND login_time < $2::timestamptz
-              AND success = TRUE
+            FROM system_access_log
+            WHERE created_at >= $1::timestamp
+              AND created_at < $2::timestamp
+              AND user_id IS NOT NULL
+              AND access_type = 'LOGIN'
+              AND action = 'LOGIN'
           )::int AS successful_logins,
 
           (
             SELECT COUNT(*)
-            FROM user_download_logs
-            WHERE download_time >= $1::timestamptz
-              AND download_time < $2::timestamptz
+            FROM system_access_log
+            WHERE created_at >= $1::timestamp
+              AND created_at < $2::timestamp
+              AND user_id IS NOT NULL
+              AND UPPER(COALESCE(action, '')) LIKE '%DOWNLOAD%'
           )::int AS total_downloads,
 
           (
             SELECT COUNT(*)
-            FROM user_activity_logs
-            WHERE activity_time >= $1::timestamptz
-              AND activity_time < $2::timestamptz
+            FROM system_access_log
+            WHERE created_at >= $1::timestamp
+              AND created_at < $2::timestamp
+              AND user_id IS NOT NULL
+              AND COALESCE(action, '') NOT IN ('PAGE_VIEW', 'LOGIN')
           )::int AS total_user_activities
 
       `, [start, end]),
@@ -1113,7 +1115,7 @@ app.get("/api/laporan-pengguna", (req, res, next) => {
           "member_organizations",
 
         units:
-          "master_units",
+          "Tidak tersedia - master_units belum ada",
 
         roles:
           "master_role",
@@ -1122,13 +1124,13 @@ app.get("/api/laporan-pengguna", (req, res, next) => {
           "system_access_log",
 
         activityLogs:
-          "user_activity_logs",
+          "system_access_log",
 
         loginLogs:
-          "user_login_logs",
+          "system_access_log",
 
         downloadLogs:
-          "user_download_logs",
+          "system_access_log",
 
         layerAuthorizations:
           "user_layer_authorizations",
