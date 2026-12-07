@@ -2810,6 +2810,105 @@ if (
     return key;
   };
 
+  // Palet Karhutla berbasis bulan: warna yang sama dipakai polygon peta,
+  // tabel legenda, hover, dan pemulihan style. Juli merah dan Agustus toska
+  // mengikuti acuan visual legenda yang diminta.
+  const KARHUTLA_MONTH_COLORS: Record<string, string> = {
+    JANUARI: "#8B5CF6",
+    FEBRUARI: "#EC4899",
+    MARET: "#F97316",
+    APRIL: "#F59E0B",
+    MEI: "#84CC16",
+    JUNI: "#10B981",
+    JULI: "#F87171",
+    AGUSTUS: "#4ECDC4",
+    SEPTEMBER: "#3B82F6",
+    OKTOBER: "#6366F1",
+    NOVEMBER: "#A855F7",
+    DESEMBER: "#D946EF",
+  };
+
+  // Urutan legenda Karhutla mengikuti kalender Januari–Desember,
+  // bukan urutan data yang kebetulan diterima dari GeoJSON.
+  const getKarhutlaMonthOrder = (periodValue: unknown): number => {
+    const period = String(periodValue ?? "").trim().toUpperCase();
+    const monthAliases: Array<[RegExp, number]> = [
+      [/\bJANUARI\b|\bJAN\b/, 1],
+      [/\bFEBRUARI\b|\bFEB\b/, 2],
+      [/\bMARET\b|\bMAR\b/, 3],
+      [/\bAPRIL\b|\bAPR\b/, 4],
+      [/\bMEI\b|\bMAY\b/, 5],
+      [/\bJUNI\b|\bJUN\b/, 6],
+      [/\bJULI\b|\bJUL\b/, 7],
+      [/\bAGUSTUS\b|\bAGU\b|\bAUGUST\b|\bAUG\b/, 8],
+      [/\bSEPTEMBER\b|\bSEP\b/, 9],
+      [/\bOKTOBER\b|\bOCTOBER\b|\bOKT\b|\bOCT\b/, 10],
+      [/\bNOVEMBER\b|\bNOV\b/, 11],
+      [/\bDESEMBER\b|\bDECEMBER\b|\bDES\b|\bDEC\b/, 12],
+    ];
+    for (const [pattern, month] of monthAliases) {
+      if (pattern.test(period)) return month;
+    }
+    const numericMonth = period.match(/^(?:0?([1-9])|1([0-2]))$/);
+    const dateMonth = period.match(/^\d{4}[-/](0?[1-9]|1[0-2])(?:[-/]\d{1,2})?$/);
+    if (numericMonth) return Number(numericMonth[1] || numericMonth[2]);
+    if (dateMonth) return Number(dateMonth[1]);
+    return 99;
+  };
+
+  const compareKarhutlaPeriods = (a: string, b: string): number => {
+    const monthDiff = getKarhutlaMonthOrder(a) - getKarhutlaMonthOrder(b);
+    return monthDiff || String(a).localeCompare(String(b), "id", { numeric: true });
+  };
+
+  const getKarhutlaPeriodColor = (periodValue: unknown): string => {
+    const period = String(periodValue ?? "").trim().toUpperCase();
+    if (!period) return "#808080";
+
+    const monthAliases: Array<[RegExp, string]> = [
+      [/\bJANUARI\b|\bJAN\b/, "JANUARI"],
+      [/\bFEBRUARI\b|\bFEB\b/, "FEBRUARI"],
+      [/\bMARET\b|\bMAR\b/, "MARET"],
+      [/\bAPRIL\b|\bAPR\b/, "APRIL"],
+      [/\bMEI\b|\bMAY\b/, "MEI"],
+      [/\bJUNI\b|\bJUN\b/, "JUNI"],
+      [/\bJULI\b|\bJUL\b/, "JULI"],
+      [/\bAGUSTUS\b|\bAGU\b|\bAUGUST\b|\bAUG\b/, "AGUSTUS"],
+      [/\bSEPTEMBER\b|\bSEP\b/, "SEPTEMBER"],
+      [/\bOKTOBER\b|\bOCTOBER\b|\bOKT\b|\bOCT\b/, "OKTOBER"],
+      [/\bNOVEMBER\b|\bNOV\b/, "NOVEMBER"],
+      [/\bDESEMBER\b|\bDECEMBER\b|\bDES\b|\bDEC\b/, "DESEMBER"],
+    ];
+
+    for (const [pattern, month] of monthAliases) {
+      if (pattern.test(period)) return KARHUTLA_MONTH_COLORS[month];
+    }
+
+    // Mendukung periode numerik (1-12) dan tanggal ISO (YYYY-MM-DD).
+    const numericMonth = period.match(/^(?:0?([1-9])|1([0-2]))$/);
+    const dateMonth = period.match(/^\d{4}[-/](0?[1-9]|1[0-2])(?:[-/]\d{1,2})?$/);
+    const monthNumber = numericMonth
+      ? Number(numericMonth[1] || numericMonth[2])
+      : dateMonth
+        ? Number(dateMonth[1])
+        : null;
+    if (monthNumber) {
+      const monthNames = [
+        "JANUARI", "FEBRUARI", "MARET", "APRIL", "MEI", "JUNI",
+        "JULI", "AGUSTUS", "SEPTEMBER", "OKTOBER", "NOVEMBER", "DESEMBER",
+      ];
+      return KARHUTLA_MONTH_COLORS[monthNames[monthNumber - 1]];
+    }
+
+    // Fallback stabil untuk label periode non-bulan agar warna tidak acak.
+    const fallbackColors = Object.values(KARHUTLA_MONTH_COLORS);
+    let hash = 0;
+    for (let i = 0; i < period.length; i++) {
+      hash = period.charCodeAt(i) + ((hash << 5) - hash);
+    }
+    return fallbackColors[Math.abs(hash) % fallbackColors.length];
+  };
+
   const loadLayerInBounds = async (
     tableName: string,
     customBounds?: [[number, number], [number, number]],
@@ -4678,9 +4777,9 @@ if (
           const periode = String(feature.properties.periode || "");
           if (periode) uniquePeriode.add(periode);
         });
-        const arr = Array.from(uniquePeriode).map((periode) => ({
+        const arr = Array.from(uniquePeriode).sort(compareKarhutlaPeriods).map((periode) => ({
           periode,
-          color: "#DC2626",
+          color: getKarhutlaPeriodColor(periode),
         }));
         setKebakaran2021Data(arr);
         arr.forEach((item) => {
@@ -4696,10 +4795,10 @@ if (
           if (periode)
             periodeMap.set(periode, (periodeMap.get(periode) || 0) + luas);
         });
-        const arr = Array.from(periodeMap.entries()).map(([periode, luas]) => ({
+        const arr = Array.from(periodeMap.entries()).sort(([a], [b]) => compareKarhutlaPeriods(a, b)).map(([periode, luas]) => ({
           periode,
           luas,
-          color: "#DC2626",
+          color: getKarhutlaPeriodColor(periode),
         }));
         setKebakaran2022Data(arr);
         arr.forEach((item) => {
@@ -4713,9 +4812,9 @@ if (
           const periode = String(feature.properties.periode || "");
           if (periode) uniquePeriode.add(periode);
         });
-        const arr = Array.from(uniquePeriode).map((periode) => ({
+        const arr = Array.from(uniquePeriode).sort(compareKarhutlaPeriods).map((periode) => ({
           periode,
-          color: "#DC2626",
+          color: getKarhutlaPeriodColor(periode),
         }));
         setKebakaran2023Data(arr);
         arr.forEach((item) => {
@@ -4731,10 +4830,10 @@ if (
           if (periode)
             periodeMap.set(periode, (periodeMap.get(periode) || 0) + luas);
         });
-        const arr = Array.from(periodeMap.entries()).map(([periode, luas]) => ({
+        const arr = Array.from(periodeMap.entries()).sort(([a], [b]) => compareKarhutlaPeriods(a, b)).map(([periode, luas]) => ({
           periode,
           luas,
-          color: "#DC2626",
+          color: getKarhutlaPeriodColor(periode),
         }));
         setKebakaran2024Data(arr);
         arr.forEach((item) => {
@@ -4750,10 +4849,10 @@ if (
           if (periode)
             periodeMap.set(periode, (periodeMap.get(periode) || 0) + luas);
         });
-        const arr = Array.from(periodeMap.entries()).map(([periode, luas]) => ({
+        const arr = Array.from(periodeMap.entries()).sort(([a], [b]) => compareKarhutlaPeriods(a, b)).map(([periode, luas]) => ({
           periode,
           luas,
-          color: "#DC2626",
+          color: getKarhutlaPeriodColor(periode),
         }));
         setKebakaran2025Data(arr);
         arr.forEach((item) => {
