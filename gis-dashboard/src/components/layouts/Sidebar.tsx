@@ -306,11 +306,7 @@ const mainMenus: MenuItem[] = [
         href: "/laporan/kejadian-bencana",
         icon: Activity,
       },
-      {
-        title: "Export PDF / Excel",
-        href: "/laporan/export",
-        icon: FileBarChart,
-      },
+
     ],
   },
 
@@ -416,47 +412,6 @@ const systemMenus: MenuItem[] = [
         icon: UserCog,
       },
 
-      /* --------------------------------------------------------
-         MASTER / ORGANIZATION
-         Route ditambahkan hanya jika component sudah tersedia.
-      -------------------------------------------------------- */
-      {
-        title: "Master Data",
-        href: "/master-data",
-        icon: Database,
-      },
-
-      /* --------------------------------------------------------
-         AUDIT
-      -------------------------------------------------------- */
-      {
-        title: "Audit Log",
-        href: "/system/audit-log",
-        icon: ScrollText,
-      },
-
-      /* --------------------------------------------------------
-         SYSTEM
-      -------------------------------------------------------- */
-      {
-        title: "System Health",
-        href: "/system/health",
-        icon: Activity,
-      },
-      {
-        title: "Maintenance",
-        href: "/system/maintenance",
-        icon: Wrench,
-      },
-
-      /* --------------------------------------------------------
-         HELP
-      -------------------------------------------------------- */
-      {
-        title: "Bantuan & Panduan",
-        href: "/bantuan",
-        icon: HelpCircle,
-      },
     ],
   },
 ];
