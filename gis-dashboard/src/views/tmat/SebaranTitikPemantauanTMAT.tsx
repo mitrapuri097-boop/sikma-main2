@@ -5,8 +5,9 @@ import {
   SlidersHorizontal, Waves, X, Download, Eye, LocateFixed
 } from "lucide-react";
 import {
-  CircleMarker, MapContainer, Popup, TileLayer, useMap
+  Marker, MapContainer, Popup, TileLayer, useMap
 } from "react-leaflet";
+import { divIcon } from "leaflet";
 import "leaflet/dist/leaflet.css";
 
 const API_URL = String(import.meta.env.VITE_API_URL || "http://localhost:3001").replace(/\/+$/, "");
@@ -136,7 +137,7 @@ const dateTimeValue = (row: AnyRecord): number => {
   const rawTime = textValue(row?.Jam, row?.jam, row?.time);
   let dateMs = 0;
 
-  const namedMonth = rawDate.match(/^(\\d{1,2})-([A-Za-z]{3})-(\\d{4})$/);
+  const namedMonth = rawDate.match(/^(\d{1,2})-([A-Za-z]{3})-(\d{4})$/);
   if (namedMonth) {
     const months: Record<string, number> = {
       jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5,
@@ -151,7 +152,7 @@ const dateTimeValue = (row: AnyRecord): number => {
     if (Number.isFinite(parsed)) dateMs = parsed;
   }
 
-  const timeMatch = rawTime.match(/^(\\d{1,2}):(\\d{2})/);
+  const timeMatch = rawTime.match(/^(\d{1,2}):(\d{2})/);
   if (timeMatch) dateMs += (Number(timeMatch[1]) * 60 + Number(timeMatch[2])) * 60 * 1000;
   return dateMs;
 };
@@ -171,8 +172,24 @@ const latestMetricFromRows = (rows: any[], keys: string[]): number | null => {
   return valid[0].value;
 };
 
+const extractAirRecords = (payload: ApiPayload): AnyRecord[] => {
+  // Respons Air Gambut dapat berbentuk { data: [...] } atau dibungkus
+  // beberapa lapis { success, result: { data: [...] } }.
+  const root = unwrap(payload) as AnyRecord;
+  const candidates = [root?.data, root?.records, root?.results, root?.items, root?.rows, payload?.data];
+  const direct = candidates.find(Array.isArray);
+  if (Array.isArray(direct)) return direct;
+  for (const value of candidates) {
+    if (value && typeof value === "object" && !Array.isArray(value)) {
+      const nested = Object.values(value).find(Array.isArray);
+      if (Array.isArray(nested)) return nested as AnyRecord[];
+    }
+  }
+  return [];
+};
+
 const normalizeAirData = (payload: ApiPayload): TmatPoint[] => {
-  const records = Array.isArray(payload.data) ? payload.data : [];
+  const records = extractAirRecords(payload);
 
   return records.map((p: AnyRecord, index: number) => {
     const current = p.current && typeof p.current === "object" ? p.current : {};
@@ -235,6 +252,55 @@ const statusColor: Record<Status, string> = {
   kuning: "#EAB308",
   merah: "#DC2626",
   unknown: "#64748B",
+};
+
+// Marker tetesan air glossy untuk titik pemantauan TMAT.
+// Warna mengikuti status yang sama dengan legenda dan popup.
+const createTmatWaterDropIcon = (status: Status, selected = false, konsesi = false, markerKey = "point") => {
+  const color = statusColor[status];
+  const safeKey = String(markerKey).replace(/[^a-zA-Z0-9_-]/g, "-");
+  const gradientId = `tmat-drop-${safeKey}`;
+  const glossId = `tmat-gloss-${safeKey}`;
+  // Marker dibuat lebih kecil agar titik di peta tidak saling menutupi.
+  const width = selected ? 22 : (konsesi ? 19 : 18);
+  const height = selected ? 27 : (konsesi ? 23 : 22);
+  const strokeWidth = selected ? 1.7 : 1.3;
+
+  const html = `
+    <div class="tmat-water-drop-marker${selected ? " is-selected" : ""}${konsesi ? " is-konsesi" : ""}"
+         style="width:${width}px;height:${height}px;filter:drop-shadow(0 2px 2px rgba(0,0,0,.38));">
+      <svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"
+           viewBox="0 0 40 50" role="img" aria-label="Marker status ${status}">
+        <defs>
+          <linearGradient id="${gradientId}" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0%" stop-color="#FFFFFF" stop-opacity=".78"/>
+            <stop offset="25%" stop-color="${color}" stop-opacity="1"/>
+            <stop offset="100%" stop-color="#0F172A" stop-opacity=".42"/>
+          </linearGradient>
+          <linearGradient id="${glossId}" x1="0" y1="0" x2="0.9" y2="1">
+            <stop offset="0%" stop-color="#FFFFFF" stop-opacity=".88"/>
+            <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+          </linearGradient>
+        </defs>
+        <path d="M20 2.5C17.8 2.5 4.2 20.1 4.2 29.2a15.8 15.8 0 1 0 31.6 0C35.8 20.1 22.2 2.5 20 2.5Z"
+              fill="url(#${gradientId})"
+              stroke="#FFFFFF" stroke-width="${strokeWidth}" />
+        <path d="M12.2 27.8c.7-5.2 5.2-12.3 7.1-14.6-3.8 1.6-9.1 9.8-9.1 15.1 0 3.2 1.1 5.6 3.1 7.3-1.1-2.1-1.4-4.7-1.1-7.8Z"
+              fill="url(#${glossId})"/>
+        <ellipse cx="13.2" cy="21.8" rx="2.1" ry="4.4" transform="rotate(28 13.2 21.8)"
+                 fill="#FFFFFF" opacity=".48"/>
+        <path d="M9.5 37.2c2.8 4.1 8.4 6.2 13.5 4.4" fill="none"
+              stroke="#FFFFFF" stroke-opacity=".55" stroke-width="1.4" stroke-linecap="round"/>
+      </svg>
+    </div>`;
+
+  return divIcon({
+    className: "tmat-water-drop-icon",
+    html,
+    iconSize: [width, height],
+    iconAnchor: [width / 2, height - 2],
+    popupAnchor: [0, -height + 5],
+  });
 };
 
 const statusLabel: Record<Status, string> = {
@@ -360,7 +426,7 @@ function TmatMapPopup({ point }: { point: TmatPoint }) {
       const dateA = dateValue(a.tanggal ?? a.Tanggal ?? a.date ?? a.data_date);
       const dateB = dateValue(b.tanggal ?? b.Tanggal ?? b.date ?? b.data_date);
       const timeValue = (row: AnyRecord) => {
-        const match = textValue(row.jam, row.Jam, row.time).match(/^(\\d{1,2}):(\\d{2})/);
+        const match = textValue(row.jam, row.Jam, row.time).match(/^(\d{1,2}):(\d{2})/);
         return match ? (Number(match[1]) * 60 + Number(match[2])) * 60 * 1000 : 0;
       };
       return (dateB + timeValue(b)) - (dateA + timeValue(a));
@@ -455,7 +521,9 @@ export default function SebaranTitikPemantauanTMAT() {
   const [company, setCompany] = useState("");
   const [status, setStatus] = useState("");
   const [showTable, setShowTable] = useState(true);
+  const [showAir, setShowAir] = useState(true);
   const [showKonsesi, setShowKonsesi] = useState(false);
+  const [tableSource, setTableSource] = useState<"masyarakat" | "konsesi">("masyarakat");
 
   const loadData = useCallback(async (quiet = false) => {
     if (quiet) setRefreshing(true); else setLoading(true);
@@ -473,7 +541,11 @@ export default function SebaranTitikPemantauanTMAT() {
 
       const airPayload = await airResponse.json() as ApiPayload;
       const normalizedAir = normalizeAirData(airPayload);
+      if (!normalizedAir.length) {
+        console.warn("[TMAT] Air Gambut berhasil diakses, tetapi struktur data tidak dikenali.", airPayload);
+      }
 
+      console.info(`[TMAT] Air Gambut/Masyarakat: ${normalizedAir.length} record diterima.`);
       setPoints(normalizedAir);
       setSelected((current) =>
         current
@@ -516,8 +588,9 @@ export default function SebaranTitikPemantauanTMAT() {
 
   useEffect(() => { void loadData(); }, [loadData]);
 
-  const provinces = useMemo(() => [...new Set(points.map((p) => p.province).filter(Boolean))].sort(), [points]);
-  const companies = useMemo(() => [...new Set(points.map((p) => p.company).filter((v) => v && v !== "-"))].sort(), [points]);
+  const allPoints = useMemo(() => [...points, ...konsesiPoints], [points, konsesiPoints]);
+  const provinces = useMemo(() => [...new Set(allPoints.map((p) => p.province).filter(Boolean))].sort(), [allPoints]);
+  const companies = useMemo(() => [...new Set(allPoints.map((p) => p.company).filter((v) => v && v !== "-"))].sort(), [allPoints]);
 
   const filtered = useMemo(() => points.filter((p) => {
     const q = search.trim().toLowerCase();
@@ -526,9 +599,26 @@ export default function SebaranTitikPemantauanTMAT() {
       (!company || p.company === company) && (!status || p.status === status);
   }), [points, search, province, company, status]);
 
+  const filteredKonsesi = useMemo(() => konsesiPoints.filter((p) => {
+    const q = search.trim().toLowerCase();
+    const matchesSearch = !q || [p.name, p.code, p.company, p.province, p.regency].join(" ").toLowerCase().includes(q);
+    return matchesSearch && (!province || p.province === province) &&
+      (!company || p.company === company) && (!status || p.status === status);
+  }), [konsesiPoints, search, province, company, status]);
+
+  const communityStats = useMemo(() => ({
+    total: points.length,
+    hijau: points.filter((p) => p.status === "hijau").length,
+    kuning: points.filter((p) => p.status === "kuning").length,
+    merah: points.filter((p) => p.status === "merah").length,
+  }), [points]);
+
+  const tableRows = tableSource === "masyarakat" ? filtered : filteredKonsesi;
+
   const downloadCsv = () => {
-    const columns = ["Kode Titik", "Nama Titik", "Perusahaan", "Provinsi", "Kabupaten", "Latitude", "Longitude", "Water Level", "Rain Fall", "Soil Moisture", "Status", "Update"];
-    const rows = filtered.map((p) => [p.code, p.name, p.company, p.province, p.regency, p.latitude, p.longitude, p.waterLevel, p.rainFall, p.soilMoisture, statusLabel[p.status], p.updatedAt]);
+    const exportRows = tableRows;
+    const columns = ["Sumber Data", "Kode Titik", "Nama Titik", "Perusahaan", "Provinsi", "Kabupaten", "Latitude", "Longitude", "Water Level", "Rain Fall", "Soil Moisture", "Status", "Update"];
+    const rows = exportRows.map((p) => [tableSource === "masyarakat" ? "Masyarakat" : "Konsesi", p.code, p.name, p.company, p.province, p.regency, p.latitude, p.longitude, p.waterLevel, p.rainFall, p.soilMoisture, statusLabel[p.status], p.updatedAt]);
     const csv = [columns, ...rows].map((row) => row.map((v) => `"${String(v ?? "").replace(/"/g, '""')}"`).join(",")).join("\r\n");
     const blob = new Blob(["\uFEFF" + csv], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
@@ -561,13 +651,17 @@ export default function SebaranTitikPemantauanTMAT() {
 
       <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
         {[
-          { label: "Total Titik Konsesi", value: statistics.total, icon: MapPinned, color: "blue", hint: "API Gambut Indonesia" },
-          { label: "Konsesi Hijau", value: statistics.hijau, icon: CheckCircle2, color: "emerald", hint: "Status HIJAU" },
-          { label: "Konsesi Kuning / Oranye", value: statistics.kuning, icon: Activity, color: "amber", hint: "Status ORANYE" },
-          { label: "Konsesi Merah", value: statistics.merah, icon: AlertCircle, color: "rose", hint: "Status MERAH" },
+          { label: "Titik Masyarakat", value: communityStats.total, icon: Waves, color: "blue", hint: "API Air Gambut" },
+          { label: "Titik Konsesi", value: statistics.total, icon: MapPinned, color: "cyan", hint: "API Gambut Indonesia" },
+          { label: "Masyarakat · Normal", value: communityStats.hijau, icon: CheckCircle2, color: "emerald", hint: "Status teridentifikasi" },
+          { label: "Masyarakat · Waspada", value: communityStats.kuning, icon: Activity, color: "amber", hint: "Status teridentifikasi" },
+          { label: "Masyarakat · Siaga", value: communityStats.merah, icon: AlertCircle, color: "rose", hint: "Status teridentifikasi" },
+          { label: "Konsesi · Normal", value: statistics.hijau, icon: CheckCircle2, color: "emerald", hint: "Status Konsesi" },
+          { label: "Konsesi · Waspada", value: statistics.kuning, icon: Activity, color: "orange", hint: "Status Konsesi" },
+          { label: "Konsesi · Siaga", value: statistics.merah, icon: AlertCircle, color: "rose", hint: "Status Konsesi" },
         ].map((item) => {
           const Icon = item.icon;
-          const colors: Record<string, string> = { blue: "bg-blue-50 text-blue-600 ring-blue-100", emerald: "bg-emerald-50 text-emerald-600 ring-emerald-100", amber: "bg-amber-50 text-amber-600 ring-amber-100", rose: "bg-rose-50 text-rose-600 ring-rose-100" };
+          const colors: Record<string, string> = { blue: "bg-blue-50 text-blue-600 ring-blue-100", cyan: "bg-cyan-50 text-cyan-700 ring-cyan-100", orange: "bg-orange-50 text-orange-700 ring-orange-100", emerald: "bg-emerald-50 text-emerald-600 ring-emerald-100", amber: "bg-amber-50 text-amber-600 ring-amber-100", rose: "bg-rose-50 text-rose-600 ring-rose-100" };
           return <div key={item.label} className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
             <div className="flex items-center justify-between"><span className="text-[11px] font-semibold text-slate-500">{item.label}</span><span className={`rounded-xl p-2 ring-1 ${colors[item.color]}`}><Icon size={18} /></span></div>
             <div className="mt-2 text-3xl font-extrabold tracking-tight text-slate-900">{loading ? "…" : item.value.toLocaleString("id-ID")}</div>
@@ -587,50 +681,40 @@ export default function SebaranTitikPemantauanTMAT() {
       <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
           <div className="flex flex-wrap items-center justify-between gap-2 bg-[#082B52] px-4 py-3 text-white">
             <div className="flex items-center gap-2 text-sm font-bold"><Layers3 size={17} /> Peta Sebaran Titik Pemantauan TMAT</div>
-            <div className="flex items-center gap-3 text-[10px]"><span className="inline-flex items-center gap-1.5"><i className="h-2.5 w-2.5 rounded-full bg-emerald-400" /> Hijau</span><span className="inline-flex items-center gap-1.5"><i className="h-2.5 w-2.5 rounded-full bg-amber-400" /> Kuning</span><span className="inline-flex items-center gap-1.5"><i className="h-2.5 w-2.5 rounded-full bg-rose-500" /> Merah</span><button onClick={() => setShowKonsesi((v) => !v)} className={`rounded-lg px-2.5 py-1.5 ${showKonsesi ? "bg-cyan-500" : "bg-white/10 hover:bg-white/20"}`}><Layers3 size={12} className="mr-1 inline" />Konsesi {konsesiCount === null ? "" : `(${konsesiCount})`}</button></div>
+            <div className="flex items-center gap-3 text-[10px]"><span className="inline-flex items-center gap-1.5"><i className="inline-block h-3 w-2.5 rounded-t-full rounded-br-full rounded-bl-sm rotate-[-45deg] bg-emerald-400 shadow-sm" /> Hijau</span><span className="inline-flex items-center gap-1.5"><i className="inline-block h-3 w-2.5 rounded-t-full rounded-br-full rounded-bl-sm rotate-[-45deg] bg-amber-400 shadow-sm" /> Kuning</span><span className="inline-flex items-center gap-1.5"><i className="inline-block h-3 w-2.5 rounded-t-full rounded-br-full rounded-bl-sm rotate-[-45deg] bg-rose-500 shadow-sm" /> Merah</span><button onClick={() => setShowAir((v) => !v)} className={`rounded-lg px-2.5 py-1.5 ${showAir ? "bg-emerald-500 text-white" : "bg-white/10 hover:bg-white/20"}`}><Waves size={12} className="mr-1 inline" />Masyarakat ({points.length.toLocaleString("id-ID")})</button><button onClick={() => setShowKonsesi((v) => !v)} className={`rounded-lg px-2.5 py-1.5 ${showKonsesi ? "bg-cyan-500" : "bg-white/10 hover:bg-white/20"}`}><Layers3 size={12} className="mr-1 inline" />Konsesi {konsesiCount === null ? "" : `(${konsesiCount})`}</button></div>
           </div>
           <div className="relative h-[430px] md:h-[560px]">
             <MapContainer center={[-2.5, 118]} zoom={5} scrollWheelZoom zoomControl={true} className="h-full w-full">
               <TileLayer attribution='Tiles &copy; Esri' url="https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}" />
               <FitSelectedPoint point={selected} />
-              {filtered.filter((p) => p.latitude !== null && p.longitude !== null).map((p) => (
-                <CircleMarker
+              {showAir && filtered.filter((p) => p.latitude !== null && p.longitude !== null).map((p) => (
+                <Marker
                   key={p.id}
-                  center={[p.latitude as number, p.longitude as number]}
-                  radius={selected?.id === p.id ? 9 : 6}
-                  pathOptions={{
-                    color: "#FFFFFF",
-                    weight: selected?.id === p.id ? 3 : 1.5,
-                    fillColor: statusColor[p.status],
-                    fillOpacity: 0.95
-                  }}
+                  position={[p.latitude as number, p.longitude as number]}
+                  icon={createTmatWaterDropIcon(p.status, selected?.id === p.id, false, p.id)}
+                  zIndexOffset={selected?.id === p.id ? 1000 : 0}
                   eventHandlers={{ click: () => setSelected(p) }}
                 >
                   <Popup minWidth={280} maxWidth={300} closeButton={true} autoPan={true} className="tmat-detail-popup">
                     <TmatMapPopup point={p} />
                   </Popup>
-                </CircleMarker>
+                </Marker>
               ))}
 
               {showKonsesi && konsesiPoints
                 .filter((p) => p.latitude !== null && p.longitude !== null)
                 .map((p) => (
-                  <CircleMarker
+                  <Marker
                     key={p.id}
-                    center={[p.latitude as number, p.longitude as number]}
-                    radius={selected?.id === p.id ? 10 : 7}
-                    pathOptions={{
-                      color: "#FFFFFF",
-                      weight: selected?.id === p.id ? 3 : 1.5,
-                      fillColor: statusColor[p.status],
-                      fillOpacity: 1
-                    }}
+                    position={[p.latitude as number, p.longitude as number]}
+                    icon={createTmatWaterDropIcon(p.status, selected?.id === p.id, true, `konsesi-${p.id}`)}
+                    zIndexOffset={selected?.id === p.id ? 1100 : 100}
                     eventHandlers={{ click: () => setSelected(p) }}
                   >
                     <Popup minWidth={280} maxWidth={300} closeButton={true} autoPan={true} className="tmat-detail-popup">
                       <TmatMapPopup point={p} />
                     </Popup>
-                  </CircleMarker>
+                  </Marker>
                 ))}
             </MapContainer>
             <div className="absolute bottom-3 left-3 z-[500] rounded-xl border border-white/20 bg-slate-950/85 px-3 py-2 text-[10px] text-white shadow-xl">
@@ -642,7 +726,7 @@ export default function SebaranTitikPemantauanTMAT() {
           </div>
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 px-4 py-2 text-[10px] text-slate-500">
             <span>
-              Air Gambut: {filtered.filter((p) => p.latitude !== null && p.longitude !== null).length.toLocaleString("id-ID")} titik
+              Masyarakat: {showAir ? filtered.filter((p) => p.latitude !== null && p.longitude !== null).length.toLocaleString("id-ID") : "layer nonaktif"} titik
               {" | "}
               Konsesi: {showKonsesi
                 ? konsesiPoints.filter((p) => p.latitude !== null && p.longitude !== null).length.toLocaleString("id-ID")
@@ -654,8 +738,12 @@ export default function SebaranTitikPemantauanTMAT() {
 
       <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-4 py-3">
-          <div><div className="text-sm font-extrabold text-slate-900">Daftar Titik Pemantauan TMAT</div><div className="mt-0.5 text-[10px] text-slate-500">Data ditampilkan langsung dari response API Air Gambut.</div></div>
+          <div><div className="text-sm font-extrabold text-slate-900">Daftar Titik Pemantauan TMAT</div><div className="mt-0.5 text-[10px] text-slate-500">Pilih sumber data untuk melihat Masyarakat atau Konsesi.</div></div>
           <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-1">
+              <button onClick={() => setTableSource("masyarakat")} className={`rounded-md px-3 py-1.5 text-[11px] font-bold ${tableSource === "masyarakat" ? "bg-white text-cyan-700 shadow-sm" : "text-slate-500"}`}>Masyarakat ({points.length})</button>
+              <button onClick={() => setTableSource("konsesi")} className={`rounded-md px-3 py-1.5 text-[11px] font-bold ${tableSource === "konsesi" ? "bg-white text-cyan-700 shadow-sm" : "text-slate-500"}`}>Konsesi ({konsesiPoints.length})</button>
+            </div>
             <div className="relative"><Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" /><input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Cari kode, nama, perusahaan…" className="w-56 rounded-lg border border-slate-200 py-2 pl-8 pr-3 text-xs outline-none focus:border-cyan-500" /></div>
             <button onClick={downloadCsv} className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-2 text-xs font-bold text-white hover:bg-slate-800"><Download size={13} /> CSV</button>
             <button onClick={() => setShowTable((v) => !v)} className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-bold text-slate-600">{showTable ? "Sembunyikan" : "Tampilkan"}</button>
@@ -664,12 +752,12 @@ export default function SebaranTitikPemantauanTMAT() {
         {showTable && <div className="max-h-[430px] overflow-auto">
           <table className="min-w-[1050px] w-full border-collapse text-left text-[10px]">
             <thead className="sticky top-0 z-10 bg-slate-50 text-[10px] font-bold uppercase tracking-wide text-slate-500"><tr>{["No", "Kode Titik", "Nama Titik", "Perusahaan", "Provinsi", "Kabupaten/Kota", "Koordinat", "Water Level", "Status", "Update"].map((h) => <th key={h} className="border-b border-slate-200 px-3 py-3">{h}</th>)}</tr></thead>
-            <tbody>{filtered.map((p, index) => <tr key={p.id} onClick={() => setSelected(p)} className={`cursor-pointer border-b border-slate-100 hover:bg-cyan-50/60 ${selected?.id === p.id ? "bg-cyan-50" : ""}`}><td className="px-3 py-3 text-slate-400">{index + 1}</td><td className="px-3 py-3 font-bold text-slate-800">{p.code}</td><td className="px-3 py-3 font-semibold text-slate-700">{p.name}</td><td className="px-3 py-3 text-slate-600">{p.company}</td><td className="px-3 py-3 text-slate-600">{p.province || "—"}</td><td className="px-3 py-3 text-slate-600">{p.regency || "—"}</td><td className="px-3 py-3 font-mono text-[10px] text-slate-500">{p.latitude === null || p.longitude === null ? "—" : `${p.latitude.toFixed(5)}, ${p.longitude.toFixed(5)}`}</td><td className="px-3 py-3 font-bold text-slate-700">{formatNumber(p.waterLevel, " cm")}</td><td className="px-3 py-3"><span className="inline-flex items-center gap-1.5 font-semibold" style={{ color: statusColor[p.status] }}><i className="h-2 w-2 rounded-full" style={{ backgroundColor: statusColor[p.status] }} />{statusLabel[p.status]}</span></td><td className="px-3 py-3 text-slate-500">{p.updatedAt || "—"}</td></tr>)}
-              {!filtered.length && <tr><td colSpan={10} className="px-4 py-12 text-center text-slate-400">{loading ? "Memuat data…" : "Tidak ada data sesuai filter."}</td></tr>}
+            <tbody>{tableRows.map((p, index) => <tr key={p.id} onClick={() => setSelected(p)} className={`cursor-pointer border-b border-slate-100 hover:bg-cyan-50/60 ${selected?.id === p.id ? "bg-cyan-50" : ""}`}><td className="px-3 py-3 text-slate-400">{index + 1}</td><td className="px-3 py-3 font-bold text-slate-800">{p.code}</td><td className="px-3 py-3 font-semibold text-slate-700">{p.name}</td><td className="px-3 py-3 text-slate-600">{p.company}</td><td className="px-3 py-3 text-slate-600">{p.province || "—"}</td><td className="px-3 py-3 text-slate-600">{p.regency || "—"}</td><td className="px-3 py-3 font-mono text-[10px] text-slate-500">{p.latitude === null || p.longitude === null ? "—" : `${p.latitude.toFixed(5)}, ${p.longitude.toFixed(5)}`}</td><td className="px-3 py-3 font-bold text-slate-700">{formatNumber(p.waterLevel, " cm")}</td><td className="px-3 py-3"><span className="inline-flex items-center gap-1.5 font-semibold" style={{ color: statusColor[p.status] }}><i className="h-2 w-2 rounded-full" style={{ backgroundColor: statusColor[p.status] }} />{statusLabel[p.status]}</span></td><td className="px-3 py-3 text-slate-500">{p.updatedAt || "—"}</td></tr>)}
+              {!tableRows.length && <tr><td colSpan={10} className="px-4 py-12 text-center text-slate-400">{loading ? "Memuat data…" : "Tidak ada data sesuai filter."}</td></tr>}
             </tbody>
           </table>
         </div>}
-        <div className="border-t border-slate-100 px-4 py-2 text-[10px] text-slate-500">Menampilkan {filtered.length.toLocaleString("id-ID")} dari {points.length.toLocaleString("id-ID")} titik yang diterima dari API.</div>
+        <div className="border-t border-slate-100 px-4 py-2 text-[10px] text-slate-500">Menampilkan {tableRows.length.toLocaleString("id-ID")} titik {tableSource === "masyarakat" ? "Masyarakat" : "Konsesi"} dari {(tableSource === "masyarakat" ? points : konsesiPoints).length.toLocaleString("id-ID")} data API.</div>
       </section>
       <div className="flex flex-wrap items-center justify-between gap-2 pb-2 text-[10px] text-slate-400"><span className="inline-flex items-center gap-1"><CalendarDays size={12} /> Rentang data API: {lastUpdated ? formatDate(lastUpdated) : "belum diketahui"}</span><span>Koordinat hanya ditampilkan jika geometry/koordinat valid tersedia pada response.</span></div>
     </div>
