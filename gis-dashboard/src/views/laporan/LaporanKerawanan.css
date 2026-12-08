@@ -1,0 +1,213 @@
+@import "./LaporanMitigasi.css";
+
+.lr-page {
+  --lr-ink: #142333;
+}
+
+.lr-kpi-grid {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.lr-status-strip {
+  margin-bottom: 16px;
+}
+
+.lr-main-grid {
+  grid-template-columns: minmax(0, 1.55fr) minmax(300px, 0.85fr);
+}
+
+.lr-map {
+  position: relative;
+  min-height: 430px;
+  overflow: hidden;
+}
+
+.lr-map .lb-leaflet {
+  height: 430px;
+  min-height: 430px;
+  width: 100%;
+  z-index: 1;
+}
+
+.lr-map-tooltip {
+  display: grid;
+  gap: 3px;
+  min-width: 150px;
+  color: #172536;
+  font-size: 11px;
+}
+
+.lr-map-tooltip strong {
+  font-size: 12px;
+}
+
+.lr-map-tooltip span {
+  color: #64748b;
+}
+
+.lr-map-tooltip b {
+  color: #b42332;
+  margin-top: 2px;
+}
+
+.lr-map-loading {
+  position: absolute;
+  z-index: 500;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  border: 1px solid #dbe5ec;
+  border-radius: 20px;
+  background: rgba(255,255,255,.94);
+  color: #334155;
+  padding: 7px 12px;
+  box-shadow: 0 4px 16px rgba(15,23,42,.12);
+  font-size: 11px;
+  font-weight: 700;
+  pointer-events: none;
+}
+
+.lr-class-distribution {
+  display: grid;
+  gap: 17px;
+  padding: 4px 0 10px;
+}
+
+.lr-distribution-row {
+  display: grid;
+  grid-template-columns: 112px minmax(60px, 1fr) 48px;
+  align-items: center;
+  gap: 10px;
+  font-size: 11px;
+}
+
+.lr-distribution-name {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: #475569;
+  font-weight: 700;
+}
+
+.lr-distribution-name i {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: 0 0 auto;
+}
+
+.lr-distribution-track {
+  height: 8px;
+  border-radius: 10px;
+  background: #edf1f5;
+  overflow: hidden;
+}
+
+.lr-distribution-track i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+}
+
+.lr-distribution-row > strong {
+  text-align: right;
+  color: #1e293b;
+  font-variant-numeric: tabular-nums;
+}
+
+.lr-data-note {
+  margin-top: 14px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: #f5f8fa;
+  color: #64748b;
+  font-size: 10px;
+  line-height: 1.5;
+}
+
+.lr-error {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 0 0 16px;
+  padding: 12px 14px;
+  border: 1px solid #fecaca;
+  border-radius: 10px;
+  background: #fff7f7;
+  color: #991b1b;
+  font-size: 12px;
+}
+
+.lr-error strong {
+  white-space: nowrap;
+}
+
+.lr-error span {
+  flex: 1;
+  color: #7f1d1d;
+}
+
+.lr-error button {
+  border: 1px solid #fca5a5;
+  border-radius: 7px;
+  background: #fff;
+  color: #991b1b;
+  padding: 6px 10px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+@media (max-width: 1100px) {
+  .lr-kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .lr-main-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 640px) {
+  .lr-kpi-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .lr-map,
+  .lr-map .lb-leaflet {
+    min-height: 330px;
+    height: 330px;
+  }
+
+  .lr-error {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .lr-error strong {
+    white-space: normal;
+  }
+
+  .lr-distribution-row {
+    grid-template-columns: 100px minmax(40px, 1fr) 42px;
+    gap: 7px;
+  }
+}
+
+@media print {
+  .lr-page .lb-toolbar,
+  .lr-page .lb-filterbar,
+  .lr-page .lb-map-actions,
+  .lr-page .lb-text-btn,
+  .lr-error {
+    display: none !important;
+  }
+
+  .lr-page .lb-main-grid {
+    display: block;
+  }
+
+  .lr-page .lb-panel {
+    break-inside: avoid;
+    margin-bottom: 12px;
+  }
+}
