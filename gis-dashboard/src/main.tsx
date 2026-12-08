@@ -28,6 +28,7 @@ import EnterpriseLayout from "./components/layouts/EnterpriseLayout";
 // ======================================================
 
 import Login from "./views/auth/Login";
+import RegistrasiInstansi from "./RegistrasiInstansi";
 import AuthGuard from "./components/auth/AuthGuard";
 import IntegrityDisclaimer from "./components/IntegrityDisclaimer";
 
@@ -57,6 +58,7 @@ import LaporanPengguna from "./views/laporan/LaporanPengguna";
 import LaporanDownload from "./views/laporan/LaporanDownload";
 import LaporanKejadianBencana from "./views/laporan/LaporanKejadianBencana";
 import LaporanMitigasi from "./views/laporan/LaporanMitigasi";
+import LaporanKerawanan from "./views/laporan/LaporanKerawanan";
 
 // ======================================================
 // EWS
@@ -125,6 +127,11 @@ createRoot(rootElement).render(
 
         <Route path="/login" element={<Login />} />
 
+        <Route
+          path="/registrasi-instansi"
+          element={<RegistrasiInstansi />}
+/>
+
         <Route path="/kerawanan" element={<Kerawanan />} />
 
         <Route path="/ews/banjir" element={<EwsBanjir />} />
@@ -141,9 +148,9 @@ createRoot(rootElement).render(
             PROTECTED ENTERPRISE APPLICATION
         ================================================== */}
 
-        <Route path="/daftar-mitra-api" element={<ExternalApiRegistration />} />
         <Route element={<AuthGuard />}>
           <Route element={<EnterpriseLayout />}>
+            <Route path="/daftar-mitra-api" element={<ExternalApiRegistration />} />
             {/* ==================================================
                 DASHBOARD
             ================================================== */}
@@ -164,6 +171,7 @@ createRoot(rootElement).render(
             <Route path="/kebencanaan" element={<Kebencanaan />} />
             <Route path="/kejadian" element={<Datakejadian />} />
             <Route path="/detail-kejadian-dummy/:id" element={<DetailKejadianDummy />} />
+            <Route path="/detail-kejadian/:id" element={<DetailKejadian />} />
 
             {/* ==================================================
                 WEBGIS COMMAND CENTER
@@ -254,15 +262,10 @@ createRoot(rootElement).render(
 
             <Route path="/laporan/download" element={<LaporanDownload />} />
             <Route path="/laporan/kejadian-bencana" element={<LaporanKejadianBencana />} />
+            <Route path="/laporan/kerawanan" element={<LaporanKerawanan />} />
             <Route path="/laporan/mitigasi" element={<LaporanMitigasi />} />
           </Route>
         </Route>
-
-        {/* ==================================================
-            DETAIL KEJADIAN
-        ================================================== */}
-
-        <Route path="/detail-kejadian/:id" element={<DetailKejadian />} />
 
         {/* ==================================================
             404 / FALLBACK

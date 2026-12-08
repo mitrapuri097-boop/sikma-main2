@@ -10316,6 +10316,52 @@ async function authorizeLayerByTable(req, tableName, db = pool) {
   };
 }
 
+// Public map access is read-only and limited to published layers.
+// Authenticated users continue to use the existing can_view authorization.
+async function authorizePublicMapLayerRead(req, tableName, db = pool) {
+  const decoded = getDecodedToken(req);
+
+  if (decoded) {
+    return authorizeLayerByTable(req, tableName, db);
+  }
+
+  if (getBearerToken(req)) {
+    return {
+      ok: false,
+      status: 403,
+      message: "Invalid atau expired token.",
+    };
+  }
+
+  const metadata = await db.query(
+    `SELECT id, table_name, section, status
+     FROM layer_metadata
+     WHERE LOWER(table_name) = LOWER($1)
+     LIMIT 1`,
+    [tableName],
+  );
+
+  if (!metadata.rowCount) {
+    return {
+      ok: false,
+      status: 404,
+      message: `Layer "${tableName}" tidak ditemukan pada metadata layer.`,
+    };
+  }
+
+  const layer = metadata.rows[0];
+  if (String(layer.status || "").trim().toLowerCase() !== "published") {
+    return {
+      ok: false,
+      status: 403,
+      message: `Layer "${layer.table_name}" belum dipublikasikan.`,
+      layer,
+    };
+  }
+
+  return { ok: true, public: true, layer };
+}
+
 // ============================================
 // ROUTES
 // ============================================
@@ -12610,12 +12656,19 @@ app.get("/api/layers", async (req, res) => {
     `);
 
     const includeDrafts = String(req.query.includeDrafts || "") === "1";
-    const authorizedRows =
-      authorizedLayerIds === null || authorizedLayerIds === "ALL"
+    const isAnonymousMapVisitor = !getDecodedToken(req);
+    const authorizedRows = isAnonymousMapVisitor
+      ? result.rows.filter(
+          (row) => String(row.status || "").trim().toLowerCase() === "published",
+        )
+      : authorizedLayerIds === null || authorizedLayerIds === "ALL"
         ? result.rows
         : result.rows.filter((row) => authorizedLayerIds.has(Number(row.id)));
     const visibleRows = authorizedRows.filter(
-      (row) => includeDrafts || row.status === "published",
+      (row) =>
+        isAnonymousMapVisitor ||
+        includeDrafts ||
+        String(row.status || "").trim().toLowerCase() === "published",
     );
 
     // Get kejadian grouped by category and year (dari tabel kejadian - auto)
@@ -14553,14 +14606,19 @@ app.get("/api/layer-overlay/catalog", async (req, res) => {
         lm.section,
         lm.original_files,
         lm.created_at,
-        lm.updated_at
+        lm.updated_at,
+        lm.status
       FROM layer_metadata lm
       ORDER BY lm.created_at DESC, lm.id DESC
     `);
 
     const authorizedLayerIds = await getAuthorizedLayerIds(req);
-    const visibleMetadataRows =
-      authorizedLayerIds === null || authorizedLayerIds === "ALL"
+    const isAnonymousMapVisitor = !getDecodedToken(req);
+    const visibleMetadataRows = isAnonymousMapVisitor
+      ? result.rows.filter(
+          (row) => String(row.status || "").trim().toLowerCase() === "published",
+        )
+      : authorizedLayerIds === null || authorizedLayerIds === "ALL"
         ? result.rows
         : result.rows.filter((row) => authorizedLayerIds.has(Number(row.id)));
 
@@ -14794,7 +14852,7 @@ app.get("/api/layer-overlay/data/:layerId", async (req, res) => {
 
     const layer = metadataResult.rows[0];
 
-    const layerAuth = await authorizeLayerByTable(req, layer.table_name, pool);
+    const layerAuth = await authorizePublicMapLayerRead(req, layer.table_name, pool);
     if (!layerAuth.ok) {
       return res.status(layerAuth.status).json({
         success: false,
@@ -14855,7 +14913,7 @@ app.get("/api/layers/:tableName/geojson", async (req, res) => {
     });
 
     // ENTERPRISE AUTHORIZATION: can_view wajib untuk layer yang terdaftar.
-    const layerAuth = await authorizeLayerByTable(req, tableName, client);
+    const layerAuth = await authorizePublicMapLayerRead(req, tableName, client);
     if (!layerAuth.ok) {
       console.warn(
         `ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â°ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¦ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¸ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¦ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â« [GEOJSON] DENIED user=${layerAuth.user?.id ?? "anonymous"} layer=${tableName}`,
@@ -16456,7 +16514,7 @@ app.post("/api/layers/check-availability", async (req, res) => {
     // Get all layers for the section
     const layersResult = await client.query(
       `
-      SELECT id, table_name, section
+      SELECT id, table_name, section, status
       FROM layer_metadata
       ${section ? "WHERE section = $1" : ""}
       ORDER BY created_at DESC
@@ -16465,8 +16523,12 @@ app.post("/api/layers/check-availability", async (req, res) => {
     );
 
     const authorizedLayerIds = await getAuthorizedLayerIds(req, client);
-    const visibleLayers =
-      authorizedLayerIds === null || authorizedLayerIds === "ALL"
+    const isAnonymousMapVisitor = !getDecodedToken(req);
+    const visibleLayers = isAnonymousMapVisitor
+      ? layersResult.rows.filter(
+          (layer) => String(layer.status || "").trim().toLowerCase() === "published",
+        )
+      : authorizedLayerIds === null || authorizedLayerIds === "ALL"
         ? layersResult.rows
         : layersResult.rows.filter((layer) =>
             authorizedLayerIds.has(Number(layer.id)),

@@ -1,6 +1,6 @@
 import React, { FormEvent, useMemo, useState } from "react";
 import { Building2, CheckCircle2, ChevronLeft, ChevronRight, ClipboardCheck, Eye, EyeOff, FileCheck2, LockKeyhole, Mail, MapPin, Phone, ShieldCheck, UserRound } from "lucide-react";
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { API_URL } from "./api";
 
 const INSTITUTION_TYPES = [
@@ -261,6 +261,19 @@ export default function RegistrasiInstansi() {
                   </div>
                 </form>
               )}
+
+              {/* LOGIN UNTUK MEMBER YANG SUDAH MEMILIKI AKUN */}
+              <div className="border-t border-slate-100 px-5 py-5 text-center sm:px-7">
+                <p className="text-sm text-slate-500">
+                  Sudah punya akun?
+                  <Link
+                    to="/login"
+                    className="ml-1 font-bold text-emerald-600 transition hover:text-emerald-700 hover:underline"
+                  >
+                    Masuk
+                  </Link>
+                </p>
+              </div>
             </div>
           </div>
         </section>
