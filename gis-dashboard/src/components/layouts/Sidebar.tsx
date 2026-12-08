@@ -1,4 +1,4 @@
-﻿import React, { useEffect, useState } from "react";
+import React, { useEffect, useState } from "react";
 import { NavLink, useLocation } from "react-router-dom";
 
 import {
@@ -39,6 +39,7 @@ import {
   UserCog,
   Building2,
   UserCheck,
+  Lock,
 } from "lucide-react";
 
 interface SidebarProps {
@@ -91,11 +92,6 @@ const mainMenus: MenuItem[] = [
         title: "Peta Interaktif",
         href: "/kerawanan",
         icon: Map,
-      },
-      {
-        title: "Layer & Overlay",
-        href: "/layeroverlay",
-        icon: Layers3,
       },
       {
         title: "Index Data Spasial",
@@ -310,61 +306,6 @@ const mainMenus: MenuItem[] = [
     ],
   },
 
-  /* ============================================================
-     INTEROPERABILITAS
-  ============================================================ */
-  {
-    title: "Interoperabilitas Data",
-    description: "Integrasi dan pertukaran data",
-    icon: Network,
-    children: [
-      {
-        title: "Integration Hub",
-        href: "/interoperabilitas",
-        icon: Network,
-      },
-      {
-        title: "GeoJSON",
-        href: "/interoperabilitas/geojson",
-        icon: Globe2,
-      },
-      {
-        title: "WMS",
-        href: "/interoperabilitas/wms",
-        icon: Layers3,
-      },
-      {
-        title: "WFS",
-        href: "/interoperabilitas/wfs",
-        icon: Layers3,
-      },
-      {
-        title: "Integrasi BMKG",
-        href: "/interoperabilitas/bmkg",
-        icon: CloudSun,
-      },
-      {
-        title: "Integrasi BNPB",
-        href: "/interoperabilitas/bnpb",
-        icon: Shield,
-      },
-      {
-        title: "Integrasi SIGAP",
-        href: "/interoperabilitas/sigap",
-        icon: Network,
-      },
-      {
-        title: "Integrasi TMA",
-        href: "/interoperabilitas/tma",
-        icon: Database,
-      },
-      {
-        title: "Log Sinkronisasi",
-        href: "/interoperabilitas/log",
-        icon: RefreshCw,
-      },
-    ],
-  },
 ];
 
 /* ============================================================
@@ -427,6 +368,15 @@ export default function Sidebar({
   onToggle,
 }: SidebarProps) {
   const location = useLocation();
+
+  // Ikuti sesi autentikasi SIMITI yang sudah digunakan aplikasi.
+  // Token dan profil user tersedia setelah proses login berhasil.
+  const isLoggedIn =
+    typeof window !== "undefined" &&
+    Boolean(
+      localStorage.getItem("smiti_token") ||
+      sessionStorage.getItem("smiti_token"),
+    );
 
   const effectiveCollapsed = mobileOpen ? false : collapsed;
 
@@ -703,12 +653,23 @@ export default function Sidebar({
             <div className="space-y-0.5">
               {children.map((item) => {
                 const Icon = item.icon;
+                const isLocked =
+                  !isLoggedIn &&
+                  !["/kerawanan", "/gis/lokasi-saya"].includes(item.href);
 
                 return (
                   <NavLink
                     key={item.href}
-                    to={item.href}
-                    onClick={onCloseMobile}
+                    to={isLocked ? "#" : item.href}
+                    aria-disabled={isLocked}
+                    tabIndex={isLocked ? -1 : undefined}
+                    onClick={(event) => {
+                      if (isLocked) {
+                        event.preventDefault();
+                        return;
+                      }
+                      onCloseMobile();
+                    }}
                     className={({ isActive }) => `
                       group
                       relative
@@ -726,7 +687,13 @@ export default function Sidebar({
                       outline-none
 
                       ${
-                        isActive
+                        isLocked
+                          ? `
+                            cursor-not-allowed
+                            !text-slate-500
+                            opacity-55
+                          `
+                          : isActive
                           ? `
                             bg-emerald-500/15
                             font-semibold
@@ -791,7 +758,9 @@ export default function Sidebar({
                             duration-200
 
                             ${
-                              isActive
+                              isLocked
+                                ? "text-slate-600"
+                                : isActive
                                 ? "text-emerald-300"
                                 : "text-slate-300 group-hover:text-white"
                             }
@@ -836,9 +805,20 @@ export default function Sidebar({
                           </span>
                         )}
 
+                        {/* LOCK INDICATOR FOR PUBLIC VISITORS */}
+
+                        {isLocked && (
+                          <Lock
+                            size={13}
+                            strokeWidth={2}
+                            className="ml-auto shrink-0 text-slate-500"
+                            aria-label="Menu terkunci - silakan login"
+                          />
+                        )}
+
                         {/* ACTIVE DOT */}
 
-                        {isActive && (
+                        {!isLocked && isActive && (
                           <Circle
                             size={5}
                             fill="currentColor"
