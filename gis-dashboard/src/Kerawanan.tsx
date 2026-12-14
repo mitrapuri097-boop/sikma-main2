@@ -3592,11 +3592,11 @@ if (
         // Endpoint ini sudah tersedia di server.js dan tidak mengubah jalur
         // GeoJSON yang dipakai untuk filter administrasi maupun DAS.
         try {
-          const token = getAuthToken();
+          // Statistik layer ditampilkan sebagai data baca publik.
+          // Hindari mengirim token browser yang mungkin sudah kedaluwarsa.
           const legendHeaders: Record<string, string> = {
             Accept: "application/json",
           };
-          if (token) legendHeaders.Authorization = `Bearer ${token}`;
 
           let legendStatisticsUrl = `${API_URL}/api/layers/${tableName}/statistics`;
           if (selectedAreas.length > 0) {
@@ -3948,11 +3948,12 @@ if (
       // Jangan kirim "Authorization: Bearer " kosong.
       // Sejumlah middleware menganggap header Bearer kosong sebagai token invalid,
       // sehingga endpoint GeoJSON gagal walaupun layer bersifat publik.
-      const authToken = getAuthToken();
+      // Endpoint baca Kerawanan adalah akses publik.
+      // Jangan kirim token browser: token lama/kedaluwarsa dapat memicu HTTP 403.
+      // Endpoint mutasi/admin tetap menggunakan autentikasi pada request masing-masing.
       const requestHeaders: Record<string, string> = {
         Accept: "application/geo+json, application/json",
       };
-      if (authToken) requestHeaders.Authorization = `Bearer ${authToken}`;
 
       const parseLayerResponse = async (response: Response) => {
         const responseText = await response.text();
@@ -7063,9 +7064,10 @@ if (
 
       console.log("Loading kejadian layer:", layerName, "Full URL:", url);
 
+      // Data kejadian pada halaman Kerawanan dapat dibaca publik.
+      // Jangan kirim Bearer kosong atau token lama dari localStorage.
       const response = await fetch(url, {
         headers: {
-          Authorization: `Bearer ${getAuthToken()}`,
           Accept: "application/json",
         },
       });
@@ -8067,7 +8069,6 @@ if (
           method: "POST",
           headers: {
             "Content-Type": "application/json",
-            Authorization: `Bearer ${getAuthToken()}`,
           },
           body: JSON.stringify({
             bounds,
@@ -9394,11 +9395,10 @@ if (
 
   const fetchLayers = async () => {
     try {
-      const token = getAuthToken();
+      // Katalog layer Kerawanan bersifat publik.
+      // Autentikasi admin tidak dicampurkan ke request baca katalog.
       const response = await fetch(`${API_URL}/api/layers`, {
-        headers: token
-          ? { Authorization: `Bearer ${token}`, Accept: "application/json" }
-          : { Accept: "application/json" },
+        headers: { Accept: "application/json" },
       });
 
       const data = await response.json();
@@ -14923,9 +14923,6 @@ if (
         {
           headers: {
             Accept: "application/json",
-            ...(getAuthToken()
-              ? { Authorization: `Bearer ${getAuthToken()}` }
-              : {}),
           },
           cache: "no-store",
         },
