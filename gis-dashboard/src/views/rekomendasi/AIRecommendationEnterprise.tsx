@@ -228,6 +228,54 @@ type PriorityLocation = {
   basis?: string;
 };
 
+type SpecificMethod = {
+  method_id: string;
+  method: string;
+  technical_spec: string;
+  site_ids: string[];
+  site_reason: string;
+};
+
+/** Titik lokasi kegiatan: koordinat dari GIS, penugasan metode dari AI. */
+type RecommendationSite = {
+  site_id: string;
+  lat: number;
+  lng: number;
+  kelas_risiko: string;
+  luas_zona_sekitar_ha: number;
+  kondisi?: Record<string, any>;
+  assigned: Array<{
+    rank: number;
+    intervention_id: string;
+    intervention: string;
+    method_id: string;
+    method: string;
+    technical_spec: string;
+    reason: string;
+  }>;
+};
+
+// Warna titik lokasi mengikuti peringkat rekomendasi pertama yang ditugaskan.
+const SITE_RANK_COLORS = ["#dc2626", "#ea580c", "#2563eb", "#7c3aed", "#0d9488"];
+const siteColor = (site: RecommendationSite) =>
+  site.assigned.length
+    ? SITE_RANK_COLORS[(Math.min(...site.assigned.map((a) => a.rank)) - 1) % SITE_RANK_COLORS.length]
+    : "#94a3b8";
+const SITE_CONDITION_LABELS: Record<string, string> = {
+  kel_desa: "Kel./Desa",
+  kecamatan: "Kecamatan",
+  tutupan_lahan: "Tutupan lahan",
+  jenis_tanah: "Jenis tanah",
+  lahan_kritis: "Lahan kritis",
+  kawasan_hutan: "Kawasan hutan",
+  ekosistem_gambut: "Gambut",
+  curah_hujan: "Curah hujan",
+  rawan_limpasan: "Rawan limpasan",
+  rawan_erosi: "Rawan erosi",
+  rawan_longsor: "Rawan longsor",
+  rawan_karhutla: "Rawan karhutla",
+};
+
 type HazardScreeningRow = {
   hazard: string;
   features: number;
@@ -279,6 +327,7 @@ type AiRecommendation = {
   ai_used?: boolean;
   no_mapped_risk?: boolean;
   priority_locations?: PriorityLocation[];
+  recommendation_sites?: RecommendationSite[];
   analysis_unit?: "das" | "administrasi";
   das_context?: {
     nama_das?: string;
@@ -308,6 +357,7 @@ type AiRecommendation = {
     why: string;
     evidence: string[];
     implementation_notes: string | string[];
+    specific_methods?: SpecificMethod[];
   }>;
   adaptation_measures?: string[];
   data_gaps?: string[];
@@ -455,6 +505,10 @@ export default function AIRecommendationEnterprise() {
   const riskZoneLayerRef = useRef<L.LayerGroup | null>(null);
   const criticalLayerRef = useRef<L.LayerGroup | null>(null);
   const mitigationLayerRef = useRef<L.LayerGroup | null>(null);
+  const siteLayerRef = useRef<L.LayerGroup | null>(null);
+  const siteMarkersRef = useRef<Map<string, L.Marker>>(new Map());
+  const [sitesVisible, setSitesVisible] = useState(true);
+  const [aiFallbackSites, setAiFallbackSites] = useState<RecommendationSite[] | null>(null);
   const [incidentLayerVisible, setIncidentLayerVisible] = useState(true);
   const [boundaryLayerVisible, setBoundaryLayerVisible] = useState(true);
   const [riskZoneVisible, setRiskZoneVisible] = useState(true);
@@ -1112,6 +1166,7 @@ export default function AIRecommendationEnterprise() {
       setAiError("");
       setAiFallbackMcda(null);
       setAiFallbackLayers(null);
+      setAiFallbackSites(null);
       try {
         let areaForAi: {
           label: string;
@@ -1226,6 +1281,7 @@ export default function AIRecommendationEnterprise() {
         if (!response.ok || !data?.success) {
           if (data?.mcda) setAiFallbackMcda(data.mcda);
           if (data?.map_layers) setAiFallbackLayers(data.map_layers);
+          if (Array.isArray(data?.recommendation_sites)) setAiFallbackSites(data.recommendation_sites);
           throw new Error(
             data?.message ||
               (response.status === 401
@@ -1536,6 +1592,75 @@ export default function AIRecommendationEnterprise() {
     }
   }, [mapLayers, riskZoneVisible, criticalVisible, mitigationVisible]);
 
+  // Titik lokasi kegiatan mitigasi yang direkomendasikan AI (koordinat dari GIS).
+  const recoSites: RecommendationSite[] = useMemo(
+    () => aiResult?.recommendation_sites || aiFallbackSites || [],
+    [aiResult, aiFallbackSites],
+  );
+  useEffect(() => {
+    const layer = siteLayerRef.current;
+    siteMarkersRef.current.clear();
+    if (!layer) return;
+    layer.clearLayers();
+    if (!sitesVisible || !recoSites.length) return;
+    recoSites.forEach((site) => {
+      const color = siteColor(site);
+      const icon = L.divIcon({
+        className: "ai-site-pin-wrap",
+        html: `<div class="ai-site-pin" style="background:${color}"><span>${escapeHtml(site.site_id)}</span></div>`,
+        iconSize: [30, 38],
+        iconAnchor: [15, 36],
+        popupAnchor: [0, -32],
+      });
+      const k = site.kondisi || {};
+      const conditions = Object.entries(SITE_CONDITION_LABELS)
+        .filter(([key]) => k[key])
+        .map(([key, label]) => `<li><b>${escapeHtml(label)}:</b> ${escapeHtml(k[key])}</li>`)
+        .join("");
+      const nearest = Array.isArray(k.sarana_terdekat) && k.sarana_terdekat.length
+        ? `<li><b>Sarana terdekat:</b> ${k.sarana_terdekat
+          .slice(0, 2)
+          .map((x: any) => `${escapeHtml(MITIGATION_LABELS[x.jenis] || x.jenis)} ±${Number(x.jarak_m).toLocaleString("id-ID")} m`)
+          .join(", ")}</li>`
+        : "";
+      const methods = site.assigned.length
+        ? site.assigned
+          .map(
+            (a) => `<div class="ai-site-method"><b>${escapeHtml(a.method)}</b>
+              <small>#${a.rank} ${escapeHtml(a.intervention)}</small>
+              <p>${escapeHtml(a.technical_spec)}</p>
+              ${a.reason ? `<em>${escapeHtml(a.reason)}</em>` : ""}</div>`,
+          )
+          .join("")
+        : `<p class="ai-site-empty">Belum ada metode yang ditugaskan AI ke titik ini.</p>`;
+      const marker = L.marker([site.lat, site.lng], { icon, zIndexOffset: 800 })
+        .bindTooltip(
+          `${escapeHtml(site.site_id)} · ${site.assigned.length ? escapeHtml(site.assigned.map((a) => a.method).join(", ")) : "kandidat lokasi"}`,
+        )
+        .bindPopup(
+          `<div class="ai-site-popup">
+            <strong>Lokasi ${escapeHtml(site.site_id)} · risiko ${escapeHtml(site.kelas_risiko)}</strong>
+            <small>${site.lat.toFixed(5)}, ${site.lng.toFixed(5)} · zona ±${site.luas_zona_sekitar_ha} ha</small>
+            ${methods}
+            <ul>${conditions}${nearest}</ul>
+            <small>Titik ditentukan GIS dari zona risiko; lokasi pasti perlu survei lapangan.</small>
+          </div>`,
+          { maxWidth: 320 },
+        )
+        .addTo(layer);
+      siteMarkersRef.current.set(site.site_id, marker);
+    });
+  }, [recoSites, sitesVisible]);
+
+  const focusSite = useCallback((siteId: string) => {
+    const map = mapInstanceRef.current;
+    const marker = siteMarkersRef.current.get(siteId);
+    setSitesVisible(true);
+    if (!map || !marker) return;
+    map.flyTo(marker.getLatLng(), Math.max(map.getZoom(), 16), { duration: 0.8 });
+    window.setTimeout(() => marker.openPopup(), 850);
+  }, []);
+
   // Sembunyikan/tampilkan layer peta yang benar-benar digambar halaman ini.
   useEffect(() => {
     const map = mapInstanceRef.current;
@@ -1663,6 +1788,7 @@ export default function AIRecommendationEnterprise() {
     criticalLayerRef.current = L.layerGroup().addTo(map);
     boundaryLayerRef.current = L.layerGroup().addTo(map);
     mitigationLayerRef.current = L.layerGroup().addTo(map);
+    siteLayerRef.current = L.layerGroup().addTo(map);
     mapInstanceRef.current = map;
 
     const syncAdminLevel = () => {
@@ -1697,6 +1823,8 @@ export default function AIRecommendationEnterprise() {
       riskZoneLayerRef.current = null;
       criticalLayerRef.current = null;
       mitigationLayerRef.current = null;
+      siteLayerRef.current = null;
+      siteMarkersRef.current.clear();
       thematicLayerGroupsRef.current.clear();
     };
   }, []);
@@ -2405,7 +2533,25 @@ export default function AIRecommendationEnterprise() {
         basis: loc.basis ?? null,
       },
     }));
+    const siteFeatures = recoSites.map((site) => ({
+      type: "Feature",
+      geometry: { type: "Point", coordinates: [site.lng, site.lat] },
+      properties: {
+        type: "recommendation_site",
+        site_id: site.site_id,
+        kelas_risiko: site.kelas_risiko,
+        hazard: aiResult?.hazard ?? null,
+        metode: site.assigned.map((a) => a.method).join("; ") || null,
+        intervensi: [...new Set(site.assigned.map((a) => a.intervention))].join("; ") || null,
+        alasan: site.assigned.map((a) => a.reason).filter(Boolean).join(" | ") || null,
+        ...(site.kondisi || {}),
+        sarana_terdekat: site.kondisi?.sarana_terdekat
+          ? JSON.stringify(site.kondisi.sarana_terdekat)
+          : null,
+      },
+    }));
     const layerFeatures = [
+      ...siteFeatures,
       ...(mapLayers?.risk_zones?.features || []),
       ...(mapLayers?.critical_land?.features || []),
       ...(mapLayers?.existing_mitigation?.features || []),
@@ -2938,6 +3084,13 @@ export default function AIRecommendationEnterprise() {
                           mitigationVisible,
                           setMitigationVisible,
                         ],
+                        [
+                          "Lokasi kegiatan rekomendasi AI",
+                          recoSites.length,
+                          "titik",
+                          sitesVisible,
+                          setSitesVisible,
+                        ],
                       ] as Array<[string, number, string, boolean, (fn: (v: boolean) => boolean) => void]>
                     )
                       .filter(() => Boolean(mapLayers))
@@ -3071,6 +3224,12 @@ export default function AIRecommendationEnterprise() {
                       {mitigationVisible && (mapLayers?.existing_mitigation?.features?.length ?? 0) > 0 && (
                         <span>
                           <i className="swatch dot-blue" /> Sarana mitigasi
+                        </span>
+                      )}
+                      {sitesVisible && recoSites.length > 0 && (
+                        <span>
+                          <i className="swatch" style={{ background: SITE_RANK_COLORS[0] }} /> Lokasi kegiatan AI
+                          (warna = peringkat rekomendasi)
                         </span>
                       )}
                       {recommendationLayerVisible && visibleLocations.length > 0 && (
@@ -3604,6 +3763,36 @@ export default function AIRecommendationEnterprise() {
                               </span>
                             </div>
                             <p>{r.why}</p>
+                            {(r.specific_methods?.length ?? 0) > 0 && (
+                              <div className="ai-specific-methods">
+                                {r.specific_methods!.map((mth) => (
+                                  <div className="ai-specific-method" key={mth.method_id}>
+                                    <b>{mth.method}</b>
+                                    <p>{mth.technical_spec}</p>
+                                    {mth.site_ids.length > 0 && (
+                                      <div className="ai-site-chips">
+                                        <span>Lokasi:</span>
+                                        {mth.site_ids.map((id) => (
+                                          <button
+                                            type="button"
+                                            key={id}
+                                            className="ai-site-chip"
+                                            style={{
+                                              background: SITE_RANK_COLORS[(r.rank - 1) % SITE_RANK_COLORS.length],
+                                            }}
+                                            title={`Tampilkan titik ${id} di peta`}
+                                            onClick={() => focusSite(id)}
+                                          >
+                                            {id}
+                                          </button>
+                                        ))}
+                                      </div>
+                                    )}
+                                    {mth.site_reason && <em>{mth.site_reason}</em>}
+                                  </div>
+                                ))}
+                              </div>
+                            )}
                             {r.evidence?.length > 0 && (
                               <small>Bukti: {r.evidence.join("; ")}</small>
                             )}
