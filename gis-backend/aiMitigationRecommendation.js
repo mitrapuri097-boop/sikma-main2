@@ -26,8 +26,9 @@ const jwt = require("jsonwebtoken");
 const OpenAI = require("openai");
 const { computeMcda, riskClassValue } = require("./aiMitigationScoring");
 const { createPointMitigationHandler } = require("./aiPointMitigation");
+const sitesModule = require("./aiMitigationSites");
 
-const VERSION = "SIMITI-AI-MITIGATION-V5.0";
+const VERSION = "SIMITI-AI-MITIGATION-V5.1";
 // gpt-4.1-mini dihentikan OpenAI 14 Jan 2027; pengganti resminya gpt-6-luna.
 const DEFAULT_MODEL = "gpt-6-luna";
 
@@ -1355,11 +1356,26 @@ function buildResponseSchema() {
             why: { type: "string" },
             evidence: { type: "array", items: { type: "string" } },
             implementation_notes: { type: "array", items: { type: "string" } },
+            specific_methods: {
+              type: "array",
+              items: {
+                type: "object",
+                additionalProperties: false,
+                properties: {
+                  method_id: { type: "string" },
+                  method: { type: "string" },
+                  technical_spec: { type: "string" },
+                  site_ids: { type: "array", items: { type: "string" } },
+                  site_reason: { type: "string" },
+                },
+                required: ["method_id", "method", "technical_spec", "site_ids", "site_reason"],
+              },
+            },
           },
           required: [
             "rank", "intervention_id", "intervention", "priority_score",
             "urgency", "expected_effect", "why", "evidence",
-            "implementation_notes",
+            "implementation_notes", "specific_methods",
           ],
         },
       },
@@ -1567,6 +1583,10 @@ const SYSTEM_PROMPT = [
   "Jangan mengklaim kondisi hulu-hilir, hujan, geologi, lereng, atau area terbakar jika evidence tidak mendukung.",
   "user_selected_layers (bila ada) adalah layer tambahan yang dicentang pengguna di peta; pakai sebagai bukti hanya bila relevan, sebut nama tabelnya, dan abaikan yang berstatus failed/no_overlap/not_spatial selain menyebutnya sebagai keterbatasan.",
   "Bila das_context ada, unit analisis adalah Daerah Aliran Sungai: susun rekomendasi dengan pendekatan pengelolaan DAS terpadu, sebut nama DAS, dan bila lintas_kabupaten=true tekankan koordinasi antar kabupaten/kota yang tercantum di das_context. Jangan menyebut bagian hulu, tengah, atau hilir karena pembagiannya belum tersedia di data.",
+  "METODE SPESIFIK (wajib): untuk SETIAP rekomendasi isi specific_methods dengan 1–3 metode teknis HANYA dari method_catalog[intervention_id] (pakai method_id persis). Jangan berhenti di kategori umum seperti 'peningkatan drainase'; sebutkan bentuk fisiknya (mis. sumur resapan, biopori, gorong-gorong/box culvert, U-ditch, kolam retensi).",
+  "technical_spec: sesuaikan spesifikasi_indikatif katalog dengan kondisi titik (dimensi/jumlah indikatif, mis. jumlah sumur resapan per luas zona); tandai sebagai indikatif, bukan desain final. Jangan mengarang angka debit atau data yang tidak ada.",
+  "LOKASI (wajib bila candidate_sites ada): isi site_ids dengan site_id dari candidate_sites yang kondisinya cocok dengan cocok_untuk metode (tutupan_lahan, jenis_tanah, lahan_kritis, rawan limpasan/erosi, jarak sarana_terdekat). Satu titik boleh mendapat beberapa metode; sebar metode ke titik yang paling sesuai, jangan menaruh semua metode di semua titik.",
+  "site_reason: 1–2 kalimat mengapa metode cocok di titik tersebut dengan menyebut atribut titik (mis. 'L2 permukiman padat di Kel. X, rawan limpasan tinggi, tidak ada pompa dalam 3 km'). Bila sarana relevan sudah ada < 500 m, utamakan metode optimalisasi/rehabilitasi untuk titik itu.",
   "Gunakan Bahasa Indonesia yang ringkas dan teknis.",
 ].join(" ");
 
@@ -1857,6 +1877,19 @@ function createAiMitigationRecommendationRouter(pool) {
       });
     }
 
+    // Titik kandidat lokasi kegiatan (GIS), diperkaya kondisi setempat.
+    const candidateSites = await sitesModule.loadRecommendationSites(
+      {
+        pool, queryWithTimeout, quoteIdent, loadSpatialCatalog, RELEVANT_MITIGATION,
+      },
+      hazard,
+      evidence,
+      mapLayers,
+    ).catch((error) => {
+      console.warn("[AI MITIGATION] recommendation sites failed:", error?.code || error?.message);
+      return [];
+    });
+
     if (!process.env.OPENAI_API_KEY) {
       return res.status(503).json({
         success: false,
@@ -1865,6 +1898,7 @@ function createAiMitigationRecommendationRouter(pool) {
         spatial_evidence: evidence,
         mcda: evidence.mcda,
         map_layers: mapLayers,
+        recommendation_sites: sitesModule.buildRecommendationSites(candidateSites, []),
       });
     }
 
@@ -1897,6 +1931,11 @@ function createAiMitigationRecommendationRouter(pool) {
           intervention_id: catalogId(item, index),
           intervention: catalogTitle(item),
         })),
+        method_catalog: sitesModule.methodCatalogForPrompt(
+          hazard,
+          catalogItems.map((item, index) => catalogId(item, index)),
+        ),
+        candidate_sites: sitesModule.compactSitesForPrompt(candidateSites),
       };
 
       const response = await client.responses.create({
@@ -1916,7 +1955,13 @@ function createAiMitigationRecommendationRouter(pool) {
       });
 
       const result = parseModelJson(response);
-      const recommendations = normalizeRecommendations(result.recommendations, catalogItems);
+      const siteIds = candidateSites.map((site) => site.site_id);
+      const recommendations = normalizeRecommendations(result.recommendations, catalogItems)
+        .map((rec) => ({
+          ...rec,
+          specific_methods: sitesModule.normalizeSpecificMethods(hazard, rec, siteIds),
+        }));
+      const recommendationSites = sitesModule.buildRecommendationSites(candidateSites, recommendations);
 
       const mcda = evidence.mcda;
       const noSpatialRisk = evidence.total_risk_features === 0;
@@ -1934,6 +1979,7 @@ function createAiMitigationRecommendationRouter(pool) {
         hazard_source: hazardSource,
         hazard_screening: hazardScreening,
         priority_locations: evidence.priority_locations || [],
+        recommendation_sites: recommendationSites,
         map_layers: mapLayers,
         diagnosis: result.diagnosis,
         risk_level: result.risk_level,
@@ -1988,6 +2034,7 @@ function createAiMitigationRecommendationRouter(pool) {
         spatial_evidence: evidence,
         mcda: evidence.mcda,
         map_layers: mapLayers,
+        recommendation_sites: sitesModule.buildRecommendationSites(candidateSites, []),
         meta: {
           version: VERSION,
           ai_decision_generated: false,
