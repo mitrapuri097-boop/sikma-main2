@@ -2678,6 +2678,28 @@ export default function AIRecommendationEnterprise() {
     (item) => item.representative,
   );
 
+  // Titik lokasi kegiatan AI untuk tabel hasil: yang ditugasi metode dulu,
+  // diurutkan skor rekomendasi terbaiknya.
+  const aiHazardLabel: Hazard | null = (() => {
+    const h = String(aiResult?.hazard || "").toLowerCase();
+    if (h.startsWith("banjir")) return "Banjir";
+    if (h === "longsor") return "Longsor";
+    if (h === "karhutla") return "Karhutla";
+    if (h === "kekeringan") return "Kekeringan";
+    if (h === "abrasi") return "Abrasi";
+    return null;
+  })();
+  const siteRows = recoSites
+    .map((site) => {
+      const scores = site.assigned.map((a) =>
+        Number(
+          aiResult?.recommendations?.find((r) => r.rank === a.rank)?.priority_score,
+        ) || 0,
+      );
+      return { site, score: scores.length ? Math.max(...scores) : null };
+    })
+    .sort((a, b) => (b.score ?? -1) - (a.score ?? -1));
+
   return (
     <div className="simiti-enterprise-page simiti-ai-module">
       <div className="simiti-enterprise-body">
@@ -3556,7 +3578,7 @@ export default function AIRecommendationEnterprise() {
                   <h3>Hasil Rekomendasi Lokasi</h3>
                 </div>
                 <div className="result-actions">
-                  <span>{visibleLocations.length} lokasi</span>
+                  <span>{siteRows.length + visibleLocations.length} lokasi</span>
                   <button type="button" onClick={exportGeoJson}>
                     <Download size={14} /> GeoJSON
                   </button>
@@ -3570,6 +3592,53 @@ export default function AIRecommendationEnterprise() {
                   <span>Score</span>
                   <span>Aksi</span>
                 </div>
+                {siteRows.map(({ site, score }) => {
+                  const methods = [...new Set(site.assigned.map((a) => a.method))];
+                  const place = [site.kondisi?.kel_desa, site.kondisi?.kecamatan]
+                    .filter(Boolean)
+                    .join(", ");
+                  return (
+                    <div className="rank-row ai-site-row" key={`site-${site.site_id}`}>
+                      <span className="rank-no">
+                        <i
+                          className="ai-site-chip"
+                          style={{ background: siteColor(site) }}
+                        >
+                          {site.site_id}
+                        </i>
+                      </span>
+                      <span>
+                        <strong>
+                          {methods.length
+                            ? methods.join(" · ")
+                            : "Kandidat lokasi (belum ditugasi metode)"}
+                        </strong>
+                        <small>
+                          {place ? `${place} · ` : ""}risiko {site.kelas_risiko}
+                          {site.kondisi?.tutupan_lahan
+                            ? ` · ${site.kondisi.tutupan_lahan}`
+                            : ""}
+                        </small>
+                      </span>
+                      {aiHazardLabel ? (
+                        <span
+                          className={`hazard-pill ${hazardMeta[aiHazardLabel].markerClass}`}
+                        >
+                          {aiHazardLabel}
+                        </span>
+                      ) : (
+                        <span>—</span>
+                      )}
+                      <b>{score != null ? `${Math.round(score)}/100` : "—"}</b>
+                      <button type="button" onClick={() => focusSite(site.site_id)}>
+                        <Eye size={14} /> Peta
+                      </button>
+                    </div>
+                  );
+                })}
+                {siteRows.length > 0 && visibleLocations.length > 0 && (
+                  <div className="ai-site-row-divider">Kandidat dari titik kejadian</div>
+                )}
                 {visibleLocations.map((item, index) => (
                   <div className="rank-row" key={item.id}>
                     <span className="rank-no">{index + 1}</span>
@@ -3600,7 +3669,7 @@ export default function AIRecommendationEnterprise() {
                     </button>
                   </div>
                 ))}
-                {!visibleLocations.length && (
+                {!visibleLocations.length && !siteRows.length && (
                   <div className="dash-empty">
                     Belum ada hasil. Pilih wilayah lalu jalankan analisis.
                   </div>
